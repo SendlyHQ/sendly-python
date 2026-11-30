@@ -2342,6 +2342,8 @@ class Invitation(BaseModel):
     role: str
     status: str
     expires_at: str = Field(..., alias="expiresAt")
+    accept_url: Optional[str] = Field(default=None, alias="acceptUrl")
+    email_sent: Optional[bool] = Field(default=None, alias="emailSent")
 
     model_config = ConfigDict(populate_by_name=True)
 

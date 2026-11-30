@@ -669,3 +669,26 @@ class TestEnumsDescribeWhatTheApiReturns:
 
         assert "INVALID" in doc
         assert "never" in doc
+
+
+class TestSendlyCode:
+    """The specific code the API attaches to an error"""
+
+    def test_sendly_code_from_a_sentence_body(self):
+        error = SendlyError.from_response(
+            403, {"error": "Workspace limit reached", "sendlyCode": "workspace_limit_reached"}
+        )
+        assert error.code == "forbidden"
+        assert error.sendly_code == "workspace_limit_reached"
+        assert error.message == "Workspace limit reached"
+
+    def test_sendly_code_from_a_code_body(self):
+        error = SendlyError.from_response(
+            409, {"error": "workspace_name_taken", "message": "A workspace with this name exists"}
+        )
+        assert error.sendly_code == "workspace_name_taken"
+
+    def test_no_sendly_code_for_a_bare_sentence(self):
+        error = SendlyError.from_response(404, {"error": "Contact not found"})
+        assert error.sendly_code is None
+        assert SendlyError("x", code="y").sendly_code is None

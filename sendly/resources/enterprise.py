@@ -485,11 +485,16 @@ class WorkspacesSubResource:
         )
         return SetCustomDomainResult(**response)
 
-    def send_invitation(self, workspace_id: str, email: str, role: str) -> Invitation:
+    def send_invitation(
+        self, workspace_id: str, email: str, role: str, send_email: Optional[bool] = None
+    ) -> Invitation:
+        body: Dict[str, Any] = {"email": email, "role": role}
+        if send_email is not None:
+            body["sendEmail"] = send_email
         response = self._http.request(
             "POST",
             f"/enterprise/workspaces/{quote(workspace_id, safe='')}/invitations",
-            body={"email": email, "role": role},
+            body=body,
         )
         return Invitation(**response)
 
@@ -1144,11 +1149,16 @@ class AsyncWorkspacesSubResource:
         )
         return SetCustomDomainResult(**response)
 
-    async def send_invitation(self, workspace_id: str, email: str, role: str) -> Invitation:
+    async def send_invitation(
+        self, workspace_id: str, email: str, role: str, send_email: Optional[bool] = None
+    ) -> Invitation:
+        body: Dict[str, Any] = {"email": email, "role": role}
+        if send_email is not None:
+            body["sendEmail"] = send_email
         response = await self._http.request(
             "POST",
             f"/enterprise/workspaces/{quote(workspace_id, safe='')}/invitations",
-            body={"email": email, "role": role},
+            body=body,
         )
         return Invitation(**response)
 

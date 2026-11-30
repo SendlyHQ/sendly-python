@@ -48,6 +48,24 @@ class SendlyError(Exception):
         return f"{self.__class__.__name__}(code={self.code!r}, message={self.message!r})"
 
     @property
+    def sendly_code(self) -> Optional[str]:
+        """The specific code the API gave this error, such as
+        ``workspace_limit_reached`` or ``workspace_name_taken``. Read from the
+        response's ``sendlyCode``, or its ``error`` when that is already a
+        code. ``code`` stays the broader status-based code (for example
+        ``forbidden``) when the API described the error in a sentence."""
+        if self.response is None:
+            return None
+        extra = self.response.model_extra or {}
+        added = extra.get("sendlyCode")
+        if isinstance(added, str) and _ERROR_CODE.match(added):
+            return added
+        raw = self.response.error
+        if isinstance(raw, str) and _ERROR_CODE.match(raw):
+            return raw
+        return None
+
+    @property
     def field_errors(self) -> List[Dict[str, Any]]:
         """Per-field problems the API attached to this error, as
         ``[{"path": ..., "message": ...}]``. Empty unless the response carried
