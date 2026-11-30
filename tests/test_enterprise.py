@@ -634,3 +634,47 @@ class TestListWorkspacesSummary:
 
         assert client.enterprise.workspaces.list().summary is None
         client.close()
+
+
+class TestOptOutSharing:
+    def test_reads_the_setting(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/settings/opt-outs",
+            method="GET",
+            json={"shareAcrossWorkspaces": False},
+        )
+
+        result = client.enterprise.settings.get_opt_out_sharing()
+
+        assert result.share_across_workspaces is False
+        client.close()
+
+    def test_turns_sharing_on(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/settings/opt-outs",
+            method="PUT",
+            json={"shareAcrossWorkspaces": True},
+        )
+
+        result = client.enterprise.settings.update_opt_out_sharing(True)
+
+        assert _body(httpx_mock) == {"shareAcrossWorkspaces": True}
+        assert result.share_across_workspaces is True
+        client.close()
+
+    @pytest.mark.asyncio
+    async def test_turns_sharing_off_async(self, api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/settings/opt-outs",
+            method="PUT",
+            json={"shareAcrossWorkspaces": False},
+        )
+
+        result = await client.enterprise.settings.update_opt_out_sharing(False)
+
+        assert _body(httpx_mock) == {"shareAcrossWorkspaces": False}
+        assert result.share_across_workspaces is False
+        await client.close()

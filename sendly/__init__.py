@@ -93,6 +93,7 @@ from .types import (
     AnalyticsOverview,
     ApiKey,
     AutoTopUpSettings,
+    OptOutSharingSettings,
     BillingBreakdown,
     BillingBreakdownSummary,
     BulkProvisionResult,
@@ -402,6 +403,7 @@ __all__ = [
     # Enterprise types
     "AnalyticsOverview",
     "AutoTopUpSettings",
+    "OptOutSharingSettings",
     "BillingBreakdown",
     "BillingBreakdownSummary",
     "BulkProvisionResult",

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -134,3 +136,70 @@ class TestContactGet:
 
         assert field.annotation is str
         assert field.is_required()
+
+
+class TestContactConsent:
+    def test_create_sends_consent_and_reads_it_back(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        created = {
+            **{k: v for k, v in FETCHED.items() if k not in ("opted_out", "lists", "updated_at")},
+            "opted_in_at": "2026-11-29T15:04:05.000Z",
+            "opted_in_method": "web_form",
+            "opted_in_source": "https://quotes.example.com/auto",
+            "opted_out_at": None,
+        }
+        httpx_mock.add_response(url=f"{BASE}/contacts", method="POST", status_code=201, json=created)
+
+        contact = client.contacts.create(
+            "+15551234567",
+            opted_in_at="2026-11-29T15:04:05Z",
+            opted_in_method="web_form",
+            opted_in_source="https://quotes.example.com/auto",
+        )
+
+        sent = json.loads(httpx_mock.get_request().content)
+        assert sent == {
+            "phone_number": "+15551234567",
+            "opted_in_at": "2026-11-29T15:04:05Z",
+            "opted_in_method": "web_form",
+            "opted_in_source": "https://quotes.example.com/auto",
+        }
+        assert contact.opted_in_at == "2026-11-29T15:04:05.000Z"
+        assert contact.opted_in_method == "web_form"
+        assert contact.opted_in_source == "https://quotes.example.com/auto"
+        assert contact.opted_out_at is None
+        client.close()
+
+    def test_update_sends_only_the_consent_fields_given(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/contacts/c1",
+            method="PATCH",
+            json={**PATCHED, "opted_in_method": "verbal", "opted_in_source": "call rec_1234"},
+        )
+
+        contact = client.contacts.update("c1", opted_in_method="verbal", opted_in_source="call rec_1234")
+
+        assert json.loads(httpx_mock.get_request().content) == {
+            "opted_in_method": "verbal",
+            "opted_in_source": "call rec_1234",
+        }
+        assert contact.opted_in_method == "verbal"
+        assert contact.opted_in_at is None
+        client.close()
+
+    @pytest.mark.asyncio
+    async def test_async_create_sends_consent(self, api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/contacts",
+            method="POST",
+            status_code=201,
+            json={**FETCHED, "opted_in_at": "2026-11-29T15:04:05.000Z"},
+        )
+
+        contact = await client.contacts.create("+15551234567", opted_in_at="2026-11-29T15:04:05Z")
+
+        assert json.loads(httpx_mock.get_request().content)["opted_in_at"] == "2026-11-29T15:04:05Z"
+        assert contact.opted_in_at == "2026-11-29T15:04:05.000Z"
+        await client.close()

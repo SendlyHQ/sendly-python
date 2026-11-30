@@ -5,6 +5,7 @@ from ..errors import NotFoundError, RateLimitError, SendlyError
 from ..types import (
     AnalyticsOverview,
     AutoTopUpSettings,
+    OptOutSharingSettings,
     BillingBreakdown,
     BulkProvisionResult,
     CreatedApiKey,
@@ -630,6 +631,18 @@ class SettingsSubResource:
 
         response = self._http.request("PUT", "/enterprise/settings/auto-top-up", body=body)
         return AutoTopUpSettings(**response)
+
+    def get_opt_out_sharing(self) -> OptOutSharingSettings:
+        response = self._http.request("GET", "/enterprise/settings/opt-outs")
+        return OptOutSharingSettings(**response)
+
+    def update_opt_out_sharing(self, share_across_workspaces: bool) -> OptOutSharingSettings:
+        response = self._http.request(
+            "PUT",
+            "/enterprise/settings/opt-outs",
+            body={"shareAcrossWorkspaces": share_across_workspaces},
+        )
+        return OptOutSharingSettings(**response)
 
 
 class CreditsSubResource:
@@ -1257,6 +1270,18 @@ class AsyncSettingsSubResource:
 
         response = await self._http.request("PUT", "/enterprise/settings/auto-top-up", body=body)
         return AutoTopUpSettings(**response)
+
+    async def get_opt_out_sharing(self) -> OptOutSharingSettings:
+        response = await self._http.request("GET", "/enterprise/settings/opt-outs")
+        return OptOutSharingSettings(**response)
+
+    async def update_opt_out_sharing(self, share_across_workspaces: bool) -> OptOutSharingSettings:
+        response = await self._http.request(
+            "PUT",
+            "/enterprise/settings/opt-outs",
+            body={"shareAcrossWorkspaces": share_across_workspaces},
+        )
+        return OptOutSharingSettings(**response)
 
 
 class AsyncCreditsSubResource:

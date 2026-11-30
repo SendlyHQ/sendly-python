@@ -38,7 +38,31 @@ def _updated_contact(data: Dict[str, Any]) -> UpdatedContact:
         invalidated_at=_pick(data, "invalidated_at", "invalidatedAt"),
         user_marked_valid_at=_pick(data, "user_marked_valid_at", "userMarkedValidAt"),
         updated_at=_pick(data, "updated_at", "updatedAt"),
+        **_consent(data),
     )
+
+
+def _consent(data: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "opted_in_at": _pick(data, "opted_in_at", "optedInAt"),
+        "opted_in_method": _pick(data, "opted_in_method", "optedInMethod"),
+        "opted_in_source": _pick(data, "opted_in_source", "optedInSource"),
+    }
+
+
+def _consent_body(
+    opted_in_at: Optional[str],
+    opted_in_method: Optional[str],
+    opted_in_source: Optional[str],
+) -> Dict[str, Any]:
+    body: Dict[str, Any] = {}
+    if opted_in_at is not None:
+        body["opted_in_at"] = opted_in_at
+    if opted_in_method is not None:
+        body["opted_in_method"] = opted_in_method
+    if opted_in_source is not None:
+        body["opted_in_source"] = opted_in_source
+    return body
 
 
 class ContactListsResource:
@@ -202,6 +226,9 @@ class ContactsResource:
         name: Optional[str] = None,
         email: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        opted_in_at: Optional[str] = None,
+        opted_in_method: Optional[str] = None,
+        opted_in_source: Optional[str] = None,
     ) -> Contact:
         """Create a new contact
 
@@ -210,6 +237,9 @@ class ContactsResource:
             name: Contact name
             email: Contact email
             metadata: Custom key-value data
+            opted_in_at: When the contact gave consent, ISO 8601, not in the future
+            opted_in_method: hosted_form, csv_import, api, paper, verbal or web_form
+            opted_in_source: Where consent was given (form URL, lead vendor), up to 255 characters
         """
         body: Dict[str, Any] = {"phone_number": phone_number}
         if name:
@@ -218,6 +248,7 @@ class ContactsResource:
             body["email"] = email
         if metadata:
             body["metadata"] = metadata
+        body.update(_consent_body(opted_in_at, opted_in_method, opted_in_source))
 
         data = self._http.request("POST", "/contacts", body=body)
         return self._transform_contact(data)
@@ -229,6 +260,9 @@ class ContactsResource:
         name: Optional[str] = None,
         email: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        opted_in_at: Optional[str] = None,
+        opted_in_method: Optional[str] = None,
+        opted_in_source: Optional[str] = None,
     ) -> UpdatedContact:
         """Update a contact
 
@@ -244,6 +278,7 @@ class ContactsResource:
             body["email"] = email
         if metadata is not None:
             body["metadata"] = metadata
+        body.update(_consent_body(opted_in_at, opted_in_method, opted_in_source))
 
         data = self._http.request("PATCH", f"/contacts/{quote(contact_id, safe='')}", body=body)
         return _updated_contact(data)
@@ -363,6 +398,8 @@ class ContactsResource:
             email=data.get("email"),
             metadata=data.get("metadata"),
             opted_out=pick("opted_out", "optedOut", False),
+            opted_out_at=pick("opted_out_at", "optedOutAt"),
+            **_consent(data),
             line_type=pick("line_type", "lineType"),
             carrier_name=pick("carrier_name", "carrierName"),
             line_type_checked_at=pick("line_type_checked_at", "lineTypeCheckedAt"),
@@ -516,6 +553,9 @@ class AsyncContactsResource:
         name: Optional[str] = None,
         email: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        opted_in_at: Optional[str] = None,
+        opted_in_method: Optional[str] = None,
+        opted_in_source: Optional[str] = None,
     ) -> Contact:
         """Create a new contact"""
         body: Dict[str, Any] = {"phone_number": phone_number}
@@ -525,6 +565,7 @@ class AsyncContactsResource:
             body["email"] = email
         if metadata:
             body["metadata"] = metadata
+        body.update(_consent_body(opted_in_at, opted_in_method, opted_in_source))
 
         data = await self._http.request("POST", "/contacts", body=body)
         return self._transform_contact(data)
@@ -536,6 +577,9 @@ class AsyncContactsResource:
         name: Optional[str] = None,
         email: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        opted_in_at: Optional[str] = None,
+        opted_in_method: Optional[str] = None,
+        opted_in_source: Optional[str] = None,
     ) -> UpdatedContact:
         """Update a contact
 
@@ -550,6 +594,7 @@ class AsyncContactsResource:
             body["email"] = email
         if metadata is not None:
             body["metadata"] = metadata
+        body.update(_consent_body(opted_in_at, opted_in_method, opted_in_source))
 
         data = await self._http.request("PATCH", f"/contacts/{quote(contact_id, safe='')}", body=body)
         return _updated_contact(data)
@@ -651,6 +696,8 @@ class AsyncContactsResource:
             email=data.get("email"),
             metadata=data.get("metadata"),
             opted_out=pick("opted_out", "optedOut", False),
+            opted_out_at=pick("opted_out_at", "optedOutAt"),
+            **_consent(data),
             line_type=pick("line_type", "lineType"),
             carrier_name=pick("carrier_name", "carrierName"),
             line_type_checked_at=pick("line_type_checked_at", "lineTypeCheckedAt"),

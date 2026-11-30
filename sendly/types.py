@@ -1747,6 +1747,18 @@ class Contact(BaseModel):
     email: Optional[str] = Field(default=None, description="Contact email")
     metadata: Optional[Dict[str, Any]] = Field(default=None, description="Custom metadata")
     opted_out: bool = Field(default=False, description="Whether contact has opted out")
+    opted_in_at: Optional[str] = Field(
+        default=None, description="When the contact gave consent to be texted, as you recorded it"
+    )
+    opted_in_method: Optional[str] = Field(
+        default=None,
+        description="How the contact gave consent: hosted_form, csv_import, api, paper, verbal or web_form",
+    )
+    opted_in_source: Optional[str] = Field(
+        default=None,
+        description="Where consent was given, as you recorded it (form URL, lead vendor, call recording id)",
+    )
+    opted_out_at: Optional[str] = Field(default=None, description="When the contact opted out")
     line_type: Optional[str] = Field(
         default=None,
         description="Carrier-reported line type (mobile, voip, toll free, fixed line, etc.). Populated after a carrier lookup.",
@@ -1788,6 +1800,17 @@ class UpdatedContact(BaseModel):
     name: Optional[str] = Field(default=None, description="Contact name")
     email: Optional[str] = Field(default=None, description="Contact email")
     metadata: Optional[Dict[str, Any]] = Field(default=None, description="Custom metadata")
+    opted_in_at: Optional[str] = Field(
+        default=None, description="When the contact gave consent to be texted, as you recorded it"
+    )
+    opted_in_method: Optional[str] = Field(
+        default=None,
+        description="How the contact gave consent: hosted_form, csv_import, api, paper, verbal or web_form",
+    )
+    opted_in_source: Optional[str] = Field(
+        default=None,
+        description="Where consent was given, as you recorded it (form URL, lead vendor, call recording id)",
+    )
     line_type: Optional[str] = Field(
         default=None,
         description=(
@@ -2221,6 +2244,14 @@ class AutoTopUpSettings(BaseModel):
     threshold: int
     amount: int
     source_workspace_id: Optional[str] = Field(default=None, alias="sourceWorkspaceId")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class OptOutSharingSettings(BaseModel):
+    """Whether a STOP to one workspace blocks every workspace of the enterprise."""
+
+    share_across_workspaces: bool = Field(..., alias="shareAcrossWorkspaces")
 
     model_config = ConfigDict(populate_by_name=True)
 
