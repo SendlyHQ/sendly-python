@@ -29,6 +29,8 @@ from sendly.types import (
     CallTransfer,
     CallTransferFailureReason,
     CallTransferStatus,
+    CallConsent,
+    CallConsentType,
     OwnedNumbersResponse,
     VoiceAgentKind,
 )
@@ -37,6 +39,8 @@ BASE = "https://sendly.live/api/v1"
 AUTO_KEY = re.compile(r"^sendly-python-retry-[0-9a-f-]{36}$")
 CALL_ID = "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
 AGENT_ID = "3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b"
+CONSENT = {"type": "prior_express_written", "captured_at": "2026-11-02T15:04:05Z"}
+CONSENT_WIRE = {"type": "prior_express_written", "capturedAt": "2026-11-02T15:04:05Z"}
 
 
 def _body(httpx_mock: HTTPXMock):
@@ -95,6 +99,7 @@ class TestCallsCreate:
         result = client.calls.create(
             to="+15555550123",
             agent_id=AGENT_ID,
+            consent=CONSENT,
             from_="+15555550188",
             context="You are calling Jordan to confirm the 3pm appointment on Tuesday.",
             metadata={"crmId": "lead_8812"},
@@ -131,6 +136,7 @@ class TestCallsCreate:
         assert json.loads(request.read().decode()) == {
             "to": "+15555550123",
             "agentId": AGENT_ID,
+            "consent": CONSENT_WIRE,
             "from": "+15555550188",
             "context": "You are calling Jordan to confirm the 3pm appointment on Tuesday.",
             "metadata": {"crmId": "lead_8812"},
@@ -147,10 +153,10 @@ class TestCallsCreate:
             url=f"{BASE}/calls", method="POST", status_code=201, json=mock_call
         )
 
-        client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+        client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         body = _body(httpx_mock)
-        assert body == {"to": "+15555550123", "agentId": AGENT_ID}
+        assert body == {"to": "+15555550123", "agentId": AGENT_ID, "consent": CONSENT_WIRE}
         assert "from" not in body
         assert "context" not in body
         assert "metadata" not in body
@@ -166,7 +172,7 @@ class TestCallsCreate:
             url=f"{BASE}/calls", method="POST", status_code=201, json=mock_call
         )
 
-        client.calls.create(to="+15555550123", agent_id=AGENT_ID, idempotency_key="call-lead-8812")
+        client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT, idempotency_key="call-lead-8812")
 
         assert httpx_mock.get_request().headers["Idempotency-Key"] == "call-lead-8812"
 
@@ -181,7 +187,7 @@ class TestCallsCreate:
         del payload["metadata"]
         httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=payload)
 
-        result = client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+        result = client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert result.metadata == {}
 
@@ -191,10 +197,10 @@ class TestCallsCreate:
         client = Sendly(live_api_key)
 
         with pytest.raises(ValidationError, match="to is required"):
-            client.calls.create(to="", agent_id=AGENT_ID)
+            client.calls.create(to="", agent_id=AGENT_ID, consent=CONSENT)
 
         with pytest.raises(ValidationError, match="to is required"):
-            client.calls.create(to="   ", agent_id=AGENT_ID)
+            client.calls.create(to="   ", agent_id=AGENT_ID, consent=CONSENT)
 
         client.close()
 
@@ -202,7 +208,7 @@ class TestCallsCreate:
         client = Sendly(live_api_key)
 
         with pytest.raises(ValidationError, match="agent_id is required"):
-            client.calls.create(to="+15555550123", agent_id="")
+            client.calls.create(to="+15555550123", agent_id="", consent=CONSENT)
 
         client.close()
 
@@ -210,7 +216,7 @@ class TestCallsCreate:
         client = Sendly(live_api_key)
 
         with pytest.raises(ValidationError, match="metadata"):
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID, metadata="crmId=lead")
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT, metadata="crmId=lead")
 
         client.close()
 
@@ -223,7 +229,7 @@ class TestCallsCreate:
             url=f"{BASE}/calls", method="POST", status_code=201, json=mock_call
         )
 
-        client.calls.create(to="5555550123", agent_id=AGENT_ID)
+        client.calls.create(to="5555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert _body(httpx_mock)["to"] == "5555550123"
 
@@ -247,7 +253,7 @@ class TestCallsCreate:
         )
 
         with pytest.raises(InsufficientCreditsError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.code == "insufficient_credits"
         assert exc_info.value.status_code == 402
@@ -273,7 +279,7 @@ class TestCallsCreate:
         )
 
         with pytest.raises(SendlyError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.code == "e911_required"
         assert exc_info.value.status_code == 428
@@ -295,7 +301,7 @@ class TestCallsCreate:
         )
 
         with pytest.raises(SendlyError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.code == "lines_busy"
         assert exc_info.value.status_code == 409
@@ -318,7 +324,7 @@ class TestCallsCreate:
         )
 
         with pytest.raises(SendlyError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id="agent")
+            client.calls.create(to="+15555550123", agent_id="agent", consent=CONSENT)
 
         assert exc_info.value.code == "agent_required"
         assert not isinstance(exc_info.value, ValidationError)
@@ -338,7 +344,7 @@ class TestCallsCreate:
         )
 
         with pytest.raises(SendlyError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.code == "live_key_required"
         assert exc_info.value.status_code == 403
@@ -359,12 +365,97 @@ class TestCallsCreate:
         )
 
         with pytest.raises(SendlyError) as exc_info:
-            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.code == "voice_not_enabled"
         assert exc_info.value.status_code == 404
         assert not isinstance(exc_info.value, NotFoundError)
 
+        client.close()
+
+
+    def test_create_sends_consent_model_and_call_options(
+        self, live_api_key, mock_call, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls", method="POST", status_code=201, json=mock_call
+        )
+
+        client.calls.create(
+            to="+15555550123",
+            agent_id=AGENT_ID,
+            consent=CallConsent(
+                type=CallConsentType.PRIOR_EXPRESS,
+                captured_at="2026-11-02T15:04:05Z",
+                source="https://example.com/quote-form",
+            ),
+            record=False,
+            announce_recording=True,
+            max_duration_secs=600,
+            silence_timeout_secs=20,
+        )
+
+        assert _body(httpx_mock) == {
+            "to": "+15555550123",
+            "agentId": AGENT_ID,
+            "consent": {
+                "type": "prior_express",
+                "capturedAt": "2026-11-02T15:04:05Z",
+                "source": "https://example.com/quote-form",
+            },
+            "record": False,
+            "announceRecording": True,
+            "maxDurationSecs": 600,
+            "silenceTimeoutSecs": 20,
+        }
+        client.close()
+
+    def test_create_accepts_camel_case_consent_dict(
+        self, live_api_key, mock_call, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls", method="POST", status_code=201, json=mock_call
+        )
+
+        client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT_WIRE)
+
+        assert _body(httpx_mock)["consent"] == CONSENT_WIRE
+        client.close()
+
+    def test_create_rejects_missing_consent_before_request(self, live_api_key):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent={})
+        with pytest.raises(TypeError):
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+        client.close()
+
+    @pytest.mark.parametrize(
+        "status,code,extra",
+        [
+            (400, "consent_required", {}),
+            (409, "do_not_call", {}),
+            (422, "outside_calling_hours", {"retryAt": "2026-11-03T13:00:00.000Z"}),
+        ],
+    )
+    def test_create_calling_rule_errors(
+        self, live_api_key, httpx_mock: HTTPXMock, status, code, extra
+    ):
+        client = Sendly(live_api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls",
+            method="POST",
+            status_code=status,
+            json={"error": code, "message": "Refused.", **extra},
+        )
+
+        with pytest.raises(SendlyError) as exc_info:
+            client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
+
+        assert exc_info.value.code == code
+        assert exc_info.value.status_code == status
         client.close()
 
 
@@ -919,6 +1010,7 @@ class TestAsyncCalls:
         result = await client.calls.create(
             to="+15555550123",
             agent_id=AGENT_ID,
+            consent=CONSENT,
             from_="+15555550188",
             metadata={"crmId": "lead_8812"},
         )
@@ -932,6 +1024,7 @@ class TestAsyncCalls:
         assert json.loads(request.read().decode()) == {
             "to": "+15555550123",
             "agentId": AGENT_ID,
+            "consent": CONSENT_WIRE,
             "from": "+15555550188",
             "metadata": {"crmId": "lead_8812"},
         }
@@ -942,7 +1035,7 @@ class TestAsyncCalls:
         client = AsyncSendly(live_api_key)
 
         with pytest.raises(ValidationError, match="to is required"):
-            await client.calls.create(to="", agent_id=AGENT_ID)
+            await client.calls.create(to="", agent_id=AGENT_ID, consent=CONSENT)
 
         await client.close()
 
@@ -1023,7 +1116,7 @@ class TestAsyncCalls:
         )
 
         with pytest.raises(InsufficientCreditsError) as exc_info:
-            await client.calls.create(to="+15555550123", agent_id=AGENT_ID)
+            await client.calls.create(to="+15555550123", agent_id=AGENT_ID, consent=CONSENT)
 
         assert exc_info.value.credits_needed == 10
         assert exc_info.value.current_balance == 4

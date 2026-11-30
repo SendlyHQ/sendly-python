@@ -39,6 +39,9 @@ from ..types import (
     VoiceAgentTest,
     VoiceAgentTools,
     VoiceAgentWebsocketConnectionInput,
+    RemovedVoiceDoNotCallEntry,
+    VoiceDoNotCallEntry,
+    VoiceDoNotCallListResponse,
     VoiceListResponse,
     VoiceNumber,
     VoiceNumberListResponse,
@@ -526,6 +529,86 @@ class VoicesResource:
         return _parse(VoiceListResponse, data)
 
 
+class VoiceDoNotCallResource:
+    """The workspace's voice do-not-call list (sync). Every outbound phone
+    call from the workspace to a listed number is refused with
+    ``do_not_call`` (HTTP 409)."""
+
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    def list(
+        self, *, limit: Optional[int] = None, offset: Optional[int] = None
+    ) -> VoiceDoNotCallListResponse:
+        """List the do-not-call list, newest first. Requires the
+        ``calls:read`` scope.
+
+        Args:
+            limit: 1-100, default 50.
+            offset: Entries to skip, default 0.
+
+        Example:
+            >>> page = client.voice.do_not_call.list(limit=100)
+            >>> for entry in page.data:
+            ...     print(entry.phone_number, entry.source)
+        """
+        data = self._http.request(
+            method="GET", path="/voice/do-not-call", params=_page_params(limit, offset)
+        )
+        return _parse(VoiceDoNotCallListResponse, data)
+
+    def add(
+        self,
+        phone_number: str,
+        *,
+        reason: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> VoiceDoNotCallEntry:
+        """Add a number to the do-not-call list. Adding a number that is
+        already listed returns the existing entry unchanged. Requires the
+        ``calls:write`` scope; test keys are allowed.
+
+        Args:
+            phone_number: The number never to call, in E.164.
+            reason: Up to 500 characters on why it was added.
+            idempotency_key: Optional Idempotency-Key header value.
+
+        Raises:
+            ValidationError: ``phone_number`` is empty.
+            SendlyError: ``invalid_number`` (HTTP 400) when it isn't E.164.
+
+        Example:
+            >>> client.voice.do_not_call.add('+15555550123', reason='Asked by email')
+        """
+        _require(phone_number, "phone_number")
+        data = self._http.request(
+            method="POST",
+            path="/voice/do-not-call",
+            body=_dnc_body(phone_number, reason),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceDoNotCallEntry, data)
+
+    def remove(
+        self, phone_number: str, *, idempotency_key: Optional[str] = None
+    ) -> RemovedVoiceDoNotCallEntry:
+        """Remove a number from the do-not-call list. Requires the
+        ``calls:write`` scope; test keys are allowed.
+
+        Raises:
+            ValidationError: ``phone_number`` is empty.
+            SendlyError: ``do_not_call_entry_not_found`` (HTTP 404).
+
+        Example:
+            >>> client.voice.do_not_call.remove('+15555550123')
+        """
+        _require(phone_number, "phone_number")
+        data = self._http.request(
+            method="DELETE", path=_dnc_path(phone_number), idempotency_key=idempotency_key
+        )
+        return _parse(RemovedVoiceDoNotCallEntry, data)
+
+
 class VoiceResource:
     """Voice configuration API resource (sync)
 
@@ -544,6 +627,7 @@ class VoiceResource:
         self.numbers = VoiceNumbersResource(http)
         self.agents = VoiceAgentsResource(http)
         self.voices = VoicesResource(http)
+        self.do_not_call = VoiceDoNotCallResource(http)
 
 
 class AsyncVoiceNumbersResource:
@@ -725,6 +809,49 @@ class AsyncVoicesResource:
         return _parse(VoiceListResponse, data)
 
 
+class AsyncVoiceDoNotCallResource:
+    """The workspace's voice do-not-call list (async)"""
+
+    def __init__(self, http: AsyncHttpClient):
+        self._http = http
+
+    async def list(
+        self, *, limit: Optional[int] = None, offset: Optional[int] = None
+    ) -> VoiceDoNotCallListResponse:
+        """List the do-not-call list. See :meth:`VoiceDoNotCallResource.list`."""
+        data = await self._http.request(
+            method="GET", path="/voice/do-not-call", params=_page_params(limit, offset)
+        )
+        return _parse(VoiceDoNotCallListResponse, data)
+
+    async def add(
+        self,
+        phone_number: str,
+        *,
+        reason: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> VoiceDoNotCallEntry:
+        """Add a number. See :meth:`VoiceDoNotCallResource.add`."""
+        _require(phone_number, "phone_number")
+        data = await self._http.request(
+            method="POST",
+            path="/voice/do-not-call",
+            body=_dnc_body(phone_number, reason),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceDoNotCallEntry, data)
+
+    async def remove(
+        self, phone_number: str, *, idempotency_key: Optional[str] = None
+    ) -> RemovedVoiceDoNotCallEntry:
+        """Remove a number. See :meth:`VoiceDoNotCallResource.remove`."""
+        _require(phone_number, "phone_number")
+        data = await self._http.request(
+            method="DELETE", path=_dnc_path(phone_number), idempotency_key=idempotency_key
+        )
+        return _parse(RemovedVoiceDoNotCallEntry, data)
+
+
 class AsyncVoiceResource:
     """Voice configuration API resource (async)"""
 
@@ -733,6 +860,7 @@ class AsyncVoiceResource:
         self.numbers = AsyncVoiceNumbersResource(http)
         self.agents = AsyncVoiceAgentsResource(http)
         self.voices = AsyncVoicesResource(http)
+        self.do_not_call = AsyncVoiceDoNotCallResource(http)
 
 
 def _number_path(number: str, suffix: str = "") -> str:
@@ -741,6 +869,26 @@ def _number_path(number: str, suffix: str = "") -> str:
 
 def _agent_path(id: str) -> str:
     return f"/voice/agents/{quote(id, safe='')}"
+
+
+def _dnc_path(phone_number: str) -> str:
+    return f"/voice/do-not-call/{quote(phone_number, safe='')}"
+
+
+def _dnc_body(phone_number: str, reason: Optional[str]) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"phoneNumber": phone_number}
+    if reason is not None:
+        body["reason"] = reason
+    return body
+
+
+def _page_params(limit: Optional[int], offset: Optional[int]) -> Optional[Dict[str, Any]]:
+    params: Dict[str, Any] = {}
+    if limit is not None:
+        params["limit"] = limit
+    if offset is not None:
+        params["offset"] = offset
+    return params or None
 
 
 def _number_body(

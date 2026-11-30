@@ -4460,7 +4460,12 @@ class Call(BaseModel):
     )
     billing: str = Field(..., description="metered | settled | unbilled (see CallBilling)")
     hangup_class: Optional[str] = Field(
-        default=None, alias="hangupClass", description="Why the call ended; None while live"
+        default=None,
+        alias="hangupClass",
+        description=(
+            "Why the call ended, for example normal, max_duration, silence_timeout "
+            "or agent_error; None while live"
+        ),
     )
     agent_kind: Optional[str] = Field(
         default=None,
@@ -4543,11 +4548,45 @@ class CallRecording(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class CallConsentType(str, Enum):
+    """The kind of consent the person you are calling gave"""
+
+    PRIOR_EXPRESS_WRITTEN = "prior_express_written"
+    PRIOR_EXPRESS = "prior_express"
+
+
+class CallConsent(BaseModel):
+    """Your attestation that the person agreed to be called. Stored with the call."""
+
+    type: str = Field(
+        ...,
+        description=(
+            "prior_express_written (telemarketing) | prior_express (informational); "
+            "see CallConsentType"
+        ),
+    )
+    captured_at: str = Field(
+        ...,
+        alias="capturedAt",
+        description="When consent was captured (ISO 8601); must not be in the future",
+    )
+    source: Optional[str] = Field(
+        default=None,
+        description=(
+            "Up to 500 characters on where or how consent was captured: a form URL, "
+            "CRM record id or recording id"
+        ),
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class CreateCallRequest(BaseModel):
     """Request body for ``client.calls.create()``"""
 
     to: str = Field(..., description="Number to call, in E.164 (US or Canada)")
     agent_id: str = Field(..., alias="agentId", description="The AI agent that handles the call")
+    consent: CallConsent = Field(..., description="Required attestation of the person's consent")
     from_: Optional[str] = Field(
         default=None,
         alias="from",
@@ -4558,6 +4597,20 @@ class CreateCallRequest(BaseModel):
     )
     metadata: Optional[Dict[str, str]] = Field(
         default=None, description="Up to 20 string pairs echoed on reads and webhooks"
+    )
+    record: Optional[bool] = Field(
+        default=None, description="Record this call; defaults to the workspace setting"
+    )
+    announce_recording: Optional[bool] = Field(
+        default=None,
+        alias="announceRecording",
+        description="Say 'This call is recorded.' first when recorded; defaults to the workspace setting",
+    )
+    max_duration_secs: Optional[int] = Field(
+        default=None, alias="maxDurationSecs", description="60-3600, default 3600"
+    )
+    silence_timeout_secs: Optional[int] = Field(
+        default=None, alias="silenceTimeoutSecs", description="10-300, default 30"
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -5093,6 +5146,57 @@ class VoiceListResponse(BaseModel):
     """Response from listing voices"""
 
     data: List[Voice] = Field(..., description="Voices available to agents")
+
+
+class VoiceDoNotCallEntry(BaseModel):
+    """A number on the workspace's voice do-not-call list"""
+
+    object: str = Field(
+        default="voice_do_not_call_entry", description="Always 'voice_do_not_call_entry'"
+    )
+    phone_number: str = Field(..., alias="phoneNumber", description="The listed number, E.164")
+    source: str = Field(
+        ...,
+        description=(
+            "api | dashboard | agent (an AI agent added it when the person asked "
+            "not to be called again); other values may be added"
+        ),
+    )
+    reason: Optional[str] = Field(default=None, description="Why it was added")
+    call_id: Optional[str] = Field(
+        default=None, alias="callId", description="The call on which an agent added it"
+    )
+    created_at: str = Field(..., alias="createdAt", description="When it was added (ISO 8601)")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VoiceDoNotCallPagination(BaseModel):
+    """Paging details on the do-not-call list"""
+
+    total: int = Field(..., description="Entries on the list")
+    limit: int = Field(..., description="Page size used")
+    offset: int = Field(..., description="Offset used")
+    has_more: bool = Field(..., alias="hasMore", description="Whether another page exists")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VoiceDoNotCallListResponse(BaseModel):
+    """Response from listing the do-not-call list"""
+
+    data: List[VoiceDoNotCallEntry] = Field(..., description="Entries, newest first")
+    pagination: VoiceDoNotCallPagination = Field(..., description="Paging details")
+
+
+class RemovedVoiceDoNotCallEntry(BaseModel):
+    """Response from removing a number from the do-not-call list"""
+
+    object: str = Field(default="voice_do_not_call_entry")
+    phone_number: str = Field(..., alias="phoneNumber")
+    deleted: bool = Field(..., description="Always True")
+
+    model_config = ConfigDict(populate_by_name=True)
 
 
 class UpdateVoiceNumberRequest(BaseModel):

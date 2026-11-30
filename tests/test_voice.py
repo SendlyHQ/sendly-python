@@ -32,6 +32,9 @@ from sendly.types import (
     VoiceAgentTestStepName,
     VoiceAgentTools,
     VoiceAgentWebsocketConnectionInput,
+    RemovedVoiceDoNotCallEntry,
+    VoiceDoNotCallEntry,
+    VoiceDoNotCallListResponse,
     VoiceListResponse,
     VoiceMode,
     VoiceNumber,
@@ -1630,4 +1633,127 @@ class TestAsyncVoice:
         assert exc_info.value.code == "agent_in_use"
         assert exc_info.value.response.model_extra["numbers"] == [PHONE, "+15555550199"]
 
+        await client.close()
+
+
+DNC_ENTRY = {
+    "object": "voice_do_not_call_entry",
+    "phoneNumber": "+15555550123",
+    "source": "agent",
+    "reason": None,
+    "callId": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+    "createdAt": "2026-11-30T10:00:00.000Z",
+}
+
+
+class TestVoiceDoNotCall:
+    def test_list_sends_paging_and_parses_entries(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call?limit=10&offset=0",
+            method="GET",
+            json={
+                "data": [DNC_ENTRY],
+                "pagination": {"total": 1, "limit": 10, "offset": 0, "hasMore": False},
+            },
+        )
+
+        page = client.voice.do_not_call.list(limit=10, offset=0)
+
+        assert isinstance(page, VoiceDoNotCallListResponse)
+        entry = page.data[0]
+        assert isinstance(entry, VoiceDoNotCallEntry)
+        assert entry.phone_number == "+15555550123"
+        assert entry.source == "agent"
+        assert entry.call_id == "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+        assert page.pagination.has_more is False
+        assert "Idempotency-Key" not in httpx_mock.get_request().headers
+        client.close()
+
+    def test_add_sends_camel_case_body_with_key(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call",
+            method="POST",
+            status_code=201,
+            json={**DNC_ENTRY, "source": "api", "reason": "Asked by email", "callId": None},
+        )
+
+        entry = client.voice.do_not_call.add("+15555550123", reason="Asked by email")
+
+        assert entry.source == "api"
+        assert entry.reason == "Asked by email"
+        request = httpx_mock.get_request()
+        assert json.loads(request.read().decode()) == {
+            "phoneNumber": "+15555550123",
+            "reason": "Asked by email",
+        }
+        assert AUTO_KEY.match(request.headers["Idempotency-Key"])
+        client.close()
+
+    def test_add_and_remove_reject_empty_number_before_request(self, api_key):
+        client = Sendly(api_key)
+        with pytest.raises(ValidationError):
+            client.voice.do_not_call.add("")
+        with pytest.raises(ValidationError):
+            client.voice.do_not_call.remove("  ")
+        client.close()
+
+    def test_remove_percent_encodes_plus(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call/%2B15555550123",
+            method="DELETE",
+            json={"object": "voice_do_not_call_entry", "phoneNumber": "+15555550123", "deleted": True},
+        )
+
+        removed = client.voice.do_not_call.remove("+15555550123")
+
+        assert isinstance(removed, RemovedVoiceDoNotCallEntry)
+        assert removed.deleted is True
+        client.close()
+
+    def test_remove_not_found_404(self, api_key, mock_error_response, httpx_mock: HTTPXMock):
+        client = Sendly(api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call/%2B15555550123",
+            method="DELETE",
+            status_code=404,
+            json=mock_error_response(
+                "do_not_call_entry_not_found", "That number isn't on the do-not-call list."
+            ),
+        )
+
+        with pytest.raises(SendlyError) as exc_info:
+            client.voice.do_not_call.remove("+15555550123")
+
+        assert exc_info.value.code == "do_not_call_entry_not_found"
+        client.close()
+
+    async def test_async_add_list_remove(self, api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call", method="POST", status_code=201, json=DNC_ENTRY
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call",
+            method="GET",
+            json={
+                "data": [DNC_ENTRY],
+                "pagination": {"total": 1, "limit": 50, "offset": 0, "hasMore": False},
+            },
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/do-not-call/%2B15555550123",
+            method="DELETE",
+            json={"object": "voice_do_not_call_entry", "phoneNumber": "+15555550123", "deleted": True},
+        )
+
+        added = await client.voice.do_not_call.add("+15555550123")
+        page = await client.voice.do_not_call.list()
+        removed = await client.voice.do_not_call.remove("+15555550123")
+
+        assert added.phone_number == "+15555550123"
+        assert page.pagination.total == 1
+        assert removed.deleted is True
         await client.close()

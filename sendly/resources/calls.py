@@ -29,12 +29,13 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from ..errors import SendlyError, ValidationError
-from ..types import Call, CallListResponse, CallRecording
+from ..types import Call, CallConsent, CallListResponse, CallRecording
 from ..utils.http import AsyncHttpClient, HttpClient
 
 _M = TypeVar("_M", bound=BaseModel)
 
 EnumLike = Union[str, Enum]
+CallConsentLike = Union[CallConsent, Dict[str, Any]]
 
 
 class CallsResource:
@@ -44,6 +45,7 @@ class CallsResource:
         >>> call = client.calls.create(
         ...     to='+15555550123',
         ...     agent_id='3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b',
+        ...     consent={'type': 'prior_express', 'captured_at': '2026-11-02T15:04:05Z'},
         ...     context='You are calling Jordan to confirm the 3pm appointment.',
         ... )
         >>> print(call.status)  # 'ringing'
@@ -60,9 +62,14 @@ class CallsResource:
         to: str,
         agent_id: str,
         *,
+        consent: CallConsentLike,
         from_: Optional[str] = None,
         context: Optional[str] = None,
         metadata: Optional[Dict[str, str]] = None,
+        record: Optional[bool] = None,
+        announce_recording: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        silence_timeout_secs: Optional[int] = None,
         idempotency_key: Optional[str] = None,
     ) -> Call:
         """Place a phone call handled by one of your AI agents. Requires the
@@ -77,17 +84,36 @@ class CallsResource:
                 (``destination_not_supported`` otherwise).
             agent_id: The AI agent that talks on the call. Calls placed over
                 the API always have an agent on the line.
-            from_: A voice-enabled number in your workspace. Optional
-                when exactly one number is voice-enabled; required when
-                several are (``from_number_required``). Calls can only be
-                placed from US and Canadian numbers
-                (``from_number_not_supported`` otherwise).
+            consent: Required, because an AI agent (Sendly's or your own)
+                handles every call placed through the API. Your attestation
+                that the person agreed to be called: a ``CallConsent`` or a
+                dict with ``type``
+                (``prior_express_written`` or ``prior_express``),
+                ``captured_at`` (or ``capturedAt``, ISO 8601, not in the
+                future) and optional ``source`` (up to 500 characters).
+                Stored with the call.
+            from_: A voice-enabled number in your workspace. Optional when
+                the workspace has one local number that can place calls, or
+                none and one toll-free voice number; required otherwise
+                (``from_number_required``). Calls can only be placed from US
+                and Canadian numbers (``from_number_not_supported``
+                otherwise).
             context: Up to 2000 characters added to the agent's instructions
                 for this call only, for example who is being called and why.
                 Not echoed back.
             metadata: Up to 20 string pairs (keys 1-40 characters of
                 ``A-Za-z0-9_.:-``, values up to 500 characters). Stored and
                 echoed on every read and in every ``call.*`` webhook.
+            record: Record this call (True) or not (False). Defaults to the
+                workspace's "Record calls" setting.
+            announce_recording: When the call is recorded, the agent says
+                "This call is recorded." before its opening line. Defaults to
+                the workspace's "Announce recording" setting.
+            max_duration_secs: 60-3600, default 3600. The agent says goodbye
+                and the call ends with hangup class ``max_duration``.
+            silence_timeout_secs: 10-300, default 30. After this much silence
+                the agent asks if the person is still there, and hangs up with
+                ``silence_timeout`` if the silence lasts as long again.
             idempotency_key: Optional key (1-255 printable ASCII characters)
                 sent as the Idempotency-Key header - retrying with the same
                 key returns the original call instead of dialling again. When
@@ -95,16 +121,23 @@ class CallsResource:
                 across retry attempts.
 
         Raises:
-            ValidationError: ``to`` or ``agent_id`` is empty.
+            ValidationError: ``to``, ``agent_id`` or ``consent`` is missing.
             InsufficientCreditsError: The balance cannot cover one minute at
                 the agent rate (``credits_needed``, ``current_balance``).
-            SendlyError: With ``code`` ``agent_not_found``, ``agent_disabled``,
+            SendlyError: With ``code`` ``consent_required`` (HTTP 400),
+                ``do_not_call`` (HTTP 409: the number is on the workspace's
+                do-not-call list), ``outside_calling_hours`` (HTTP 422: before
+                8am or after 9pm at the recipient's local time; the body's
+                ``retryAt`` says when calls open), ``agent_not_found``,
+                ``agent_disabled``,
                 ``no_voice_number``, ``number_not_found``,
                 ``from_number_required``, ``from_number_not_supported``,
                 ``e911_required``
                 (register an emergency address for the number first with
                 ``client.voice.numbers.register_emergency_address``),
-                ``lines_busy`` (retry shortly), ``daily_call_limit``,
+                ``lines_busy`` (retry shortly; the body's ``limit`` is
+                ``workspace``, ``enterprise`` or ``platform``),
+                ``daily_call_limit``,
                 ``agent_kind_unsupported`` (HTTP 409: the agent's ``kind`` is
                 ``sip`` or ``websocket``, which answer incoming calls only;
                 ``custom_llm`` agents can place calls),
@@ -115,11 +148,27 @@ class CallsResource:
             ...     to='+15555550123',
             ...     agent_id='3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b',
             ...     from_='+15555550188',
+            ...     consent={
+            ...         'type': 'prior_express_written',
+            ...         'captured_at': '2026-11-02T15:04:05Z',
+            ...         'source': 'https://example.com/quote-form',
+            ...     },
             ...     metadata={'crmId': 'lead_8812'},
             ... )
             >>> print(call.id, call.status)
         """
-        body = _create_body(to, agent_id, from_, context, metadata)
+        body = _create_body(
+            to,
+            agent_id,
+            consent,
+            from_,
+            context,
+            metadata,
+            record,
+            announce_recording,
+            max_duration_secs,
+            silence_timeout_secs,
+        )
         data = self._http.request(
             method="POST", path="/calls", body=body, idempotency_key=idempotency_key
         )
@@ -300,14 +349,30 @@ class AsyncCallsResource:
         to: str,
         agent_id: str,
         *,
+        consent: CallConsentLike,
         from_: Optional[str] = None,
         context: Optional[str] = None,
         metadata: Optional[Dict[str, str]] = None,
+        record: Optional[bool] = None,
+        announce_recording: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        silence_timeout_secs: Optional[int] = None,
         idempotency_key: Optional[str] = None,
     ) -> Call:
         """Place a phone call handled by one of your AI agents.
         See :meth:`CallsResource.create`."""
-        body = _create_body(to, agent_id, from_, context, metadata)
+        body = _create_body(
+            to,
+            agent_id,
+            consent,
+            from_,
+            context,
+            metadata,
+            record,
+            announce_recording,
+            max_duration_secs,
+            silence_timeout_secs,
+        )
         data = await self._http.request(
             method="POST", path="/calls", body=body, idempotency_key=idempotency_key
         )
@@ -391,16 +456,40 @@ def _value(value: Optional[EnumLike]) -> Optional[str]:
     return value
 
 
+def _consent_body(consent: Any) -> Dict[str, Any]:
+    if isinstance(consent, CallConsent):
+        return consent.model_dump(by_alias=True, exclude_none=True)
+    if not isinstance(consent, dict) or not consent:
+        raise ValidationError("consent is required")
+    out: Dict[str, Any] = {}
+    kind = consent.get("type")
+    if isinstance(kind, Enum):
+        kind = kind.value
+    if kind is not None:
+        out["type"] = kind
+    captured = consent.get("captured_at", consent.get("capturedAt"))
+    if captured is not None:
+        out["capturedAt"] = captured
+    if consent.get("source") is not None:
+        out["source"] = consent["source"]
+    return out
+
+
 def _create_body(
     to: str,
     agent_id: str,
+    consent: Any,
     from_: Optional[str],
     context: Optional[str],
     metadata: Optional[Dict[str, str]],
+    record: Optional[bool] = None,
+    announce_recording: Optional[bool] = None,
+    max_duration_secs: Optional[int] = None,
+    silence_timeout_secs: Optional[int] = None,
 ) -> Dict[str, Any]:
     _require(to, "to")
     _require(agent_id, "agent_id")
-    body: Dict[str, Any] = {"to": to, "agentId": agent_id}
+    body: Dict[str, Any] = {"to": to, "agentId": agent_id, "consent": _consent_body(consent)}
     if from_ is not None:
         body["from"] = from_
     if context is not None:
@@ -409,6 +498,14 @@ def _create_body(
         if not isinstance(metadata, dict):
             raise ValidationError("'metadata' must be a dict of string keys to string values")
         body["metadata"] = metadata
+    if record is not None:
+        body["record"] = record
+    if announce_recording is not None:
+        body["announceRecording"] = announce_recording
+    if max_duration_secs is not None:
+        body["maxDurationSecs"] = max_duration_secs
+    if silence_timeout_secs is not None:
+        body["silenceTimeoutSecs"] = silence_timeout_secs
     return body
 
 

@@ -1930,11 +1930,19 @@ voice_numbers = [n for n in client.voice.numbers.list().data if n.voice_enabled]
 
 # Place a call; the agent speaks first, using the context you pass
 call = client.calls.create(
-    to='+15551234567',
+    to='+15555550123',
     agent_id='3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b',
+    consent={
+        'type': 'prior_express_written',
+        'captured_at': '2026-11-02T15:04:05Z',
+        'source': 'https://example.com/quote-form',
+    },
     from_=voice_numbers[0].phone_number,
     context='You are calling Jordan to confirm the 3pm appointment on Tuesday.',
     metadata={'crmId': 'lead_8812'},
+    record=True,
+    announce_recording=True,
+    max_duration_secs=600,
 )
 print(call.id, call.status)  # ... 'ringing'
 
@@ -1976,10 +1984,29 @@ or `suspended`; `billing` is `metered`, `settled` or `unbilled`; recording
 `status` is `none`, `recording`, `ready` or `failed`. Recordings are Ogg/Opus,
 dual-channel on agent calls (agent left, other party right).
 
+`consent` is required: your attestation of how the person agreed to be called
+(`prior_express_written` or `prior_express`, `captured_at`, optional `source`),
+stored with the call. Optional `record`, `announce_recording` (the agent says
+"This call is recorded." first), `max_duration_secs` (60-3600, default 3600)
+and `silence_timeout_secs` (10-300, default 30). Calls are placed only between
+8am and 9pm at the recipient's local time, worked out from the area code, and
+never to a number on the workspace's do-not-call list, which an agent adds a
+person to when they ask not to be called again:
+
+```python
+client.voice.do_not_call.add('+15555550123', reason='Asked by email')
+page = client.voice.do_not_call.list(limit=100)
+client.voice.do_not_call.remove('+15555550123')
+```
+
+These checks help, but meeting the TCPA and state law is your responsibility;
+see the voice docs and talk to your own counsel.
+
 Refusals come back as `SendlyError` with a code that says what to do:
-`insufficient_credits` (raised as `InsufficientCreditsError`; top up),
+`consent_required`, `do_not_call`, `outside_calling_hours` (the error
+response's `retryAt` says when calls open), `insufficient_credits` (raised as `InsufficientCreditsError`; top up),
 `e911_required` (register an emergency address for the number), `lines_busy`
-(retry with backoff), `daily_call_limit` (try again tomorrow),
+(retry with backoff; `limit` says whether the workspace, enterprise or platform cap was hit), `daily_call_limit` (try again tomorrow),
 `agent_not_found` / `agent_disabled`, `from_number_required` / `no_voice_number`,
 `from_number_not_supported` (calls are placed from US and Canadian numbers only),
 `number_not_found`, `destination_not_supported`, `outbound_calls_not_enabled`,
