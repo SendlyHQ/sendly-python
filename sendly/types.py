@@ -1924,6 +1924,12 @@ class EnterpriseAccount(BaseModel):
     max_workspaces: int = Field(..., alias="maxWorkspaces")
     workspace_count: int = Field(..., alias="workspaceCount")
     workspaces: List[EnterpriseWorkspaceSummary] = Field(default_factory=list)
+    credit_pool_mode: Optional[str] = Field(default=None, alias="creditPoolMode")
+    pooled: Optional[bool] = Field(default=None, description="True when workspaces spend from a shared pool")
+    pool_balance: Optional[int] = Field(default=None, alias="poolBalance")
+    pagination: Optional[Dict[str, Any]] = Field(
+        default=None, description="Present only when limit or offset was sent"
+    )
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     model_config = ConfigDict(populate_by_name=True)
@@ -1945,6 +1951,11 @@ class EnterpriseWorkspace(BaseModel):
         default=None,
         alias="createdAt",
         description="None on the compact list, which carries only id, name and credit_balance",
+    )
+    external_id: Optional[str] = Field(default=None, alias="externalId")
+    existing: Optional[bool] = Field(
+        default=None,
+        description="True when the external_id already named this workspace and nothing was created",
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -2082,6 +2093,8 @@ class CreatedApiKey(BaseModel):
 class WorkspaceCredits(BaseModel):
     balance: int
     lifetime_credits: int = Field(..., alias="lifetimeCredits")
+    pooled: Optional[bool] = Field(default=None, description="True when workspaces spend from a shared pool")
+    pool_balance: Optional[int] = Field(default=None, alias="poolBalance")
 
     model_config = ConfigDict(populate_by_name=True)
 

@@ -128,10 +128,14 @@ class WorkspacesSubResource:
     def __init__(self, http: HttpClient):
         self._http = http
 
-    def create(self, name: str, description: Optional[str] = None) -> EnterpriseWorkspace:
+    def create(
+        self, name: str, description: Optional[str] = None, external_id: Optional[str] = None
+    ) -> EnterpriseWorkspace:
         body: Dict[str, Any] = {"name": name}
         if description is not None:
             body["description"] = description
+        if external_id is not None:
+            body["externalId"] = external_id
 
         response = self._http.request("POST", "/enterprise/workspaces", body=body)
         return EnterpriseWorkspace(**response)
@@ -697,12 +701,18 @@ class EnterpriseResource:
         self.billing = BillingSubResource(http)
         self.credits = CreditsSubResource(http)
 
-    def get_account(self) -> EnterpriseAccount:
-        response = self._http.request("GET", "/enterprise/account")
+    def get_account(
+        self, *, limit: Optional[int] = None, offset: Optional[int] = None
+    ) -> EnterpriseAccount:
+        params = {k: v for k, v in (("limit", limit), ("offset", offset)) if v is not None}
+        response = self._http.request("GET", "/enterprise/account", params=params or None)
         return EnterpriseAccount(**response)
 
     def provision(self, opts: Dict[str, Any]) -> Dict[str, Any]:
         body: Dict[str, Any] = {"name": opts["name"]}
+        external_id = opts.get("externalId", opts.get("external_id"))
+        if external_id:
+            body["externalId"] = external_id
         if opts.get("sourceWorkspaceId"):
             body["sourceWorkspaceId"] = opts["sourceWorkspaceId"]
         if opts.get("inheritWithNewNumber"):
@@ -833,10 +843,14 @@ class AsyncWorkspacesSubResource:
     def __init__(self, http: AsyncHttpClient):
         self._http = http
 
-    async def create(self, name: str, description: Optional[str] = None) -> EnterpriseWorkspace:
+    async def create(
+        self, name: str, description: Optional[str] = None, external_id: Optional[str] = None
+    ) -> EnterpriseWorkspace:
         body: Dict[str, Any] = {"name": name}
         if description is not None:
             body["description"] = description
+        if external_id is not None:
+            body["externalId"] = external_id
 
         response = await self._http.request("POST", "/enterprise/workspaces", body=body)
         return EnterpriseWorkspace(**response)
@@ -1336,12 +1350,18 @@ class AsyncEnterpriseResource:
         self.billing = AsyncBillingSubResource(http)
         self.credits = AsyncCreditsSubResource(http)
 
-    async def get_account(self) -> EnterpriseAccount:
-        response = await self._http.request("GET", "/enterprise/account")
+    async def get_account(
+        self, *, limit: Optional[int] = None, offset: Optional[int] = None
+    ) -> EnterpriseAccount:
+        params = {k: v for k, v in (("limit", limit), ("offset", offset)) if v is not None}
+        response = await self._http.request("GET", "/enterprise/account", params=params or None)
         return EnterpriseAccount(**response)
 
     async def provision(self, opts: Dict[str, Any]) -> Dict[str, Any]:
         body: Dict[str, Any] = {"name": opts["name"]}
+        external_id = opts.get("externalId", opts.get("external_id"))
+        if external_id:
+            body["externalId"] = external_id
         if opts.get("sourceWorkspaceId"):
             body["sourceWorkspaceId"] = opts["sourceWorkspaceId"]
         if opts.get("inheritWithNewNumber"):
