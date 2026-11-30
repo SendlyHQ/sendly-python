@@ -20,6 +20,57 @@ from sendly.webhooks import (
 )
 
 
+class TestEnterpriseWebhookSignature:
+    """Enterprise deliveries sign X-Sendly-Signature as t=<ts>,v1=<hex>"""
+
+    secret = "a" * 64
+    body = json.dumps({"id": "evt_1", "type": "message.received", "enterprise": True})
+
+    def sign(self, ts, body=None):
+        import hashlib
+        import hmac
+
+        payload = self.body if body is None else body
+        digest = hmac.new(
+            self.secret.encode(), f"{ts}.{payload}".encode(), hashlib.sha256
+        ).hexdigest()
+        return f"t={ts},v1={digest}"
+
+    def test_accepts_enterprise_signature(self):
+        import time
+
+        now = int(time.time())
+        assert Webhooks.verify_enterprise_signature(self.body, self.sign(now), self.secret)
+
+    def test_verify_signature_accepts_enterprise_format(self):
+        import time
+
+        now = int(time.time())
+        assert Webhooks.verify_signature(self.body, self.sign(now), self.secret)
+        assert Webhooks.verify_signature(
+            self.body, self.sign(now), self.secret, timestamp=str(now)
+        )
+
+    def test_rejects_tampered_wrong_secret_and_stale(self):
+        import time
+
+        now = int(time.time())
+        assert not Webhooks.verify_enterprise_signature(
+            self.body + " ", self.sign(now), self.secret
+        )
+        assert not Webhooks.verify_enterprise_signature(
+            self.body, self.sign(now), "b" * 64
+        )
+        assert not Webhooks.verify_enterprise_signature(
+            self.body, self.sign(now - 3600), self.secret
+        )
+
+    def test_rejects_malformed_headers(self):
+        assert not Webhooks.verify_enterprise_signature(self.body, "t=abc,v1=00", self.secret)
+        assert not Webhooks.verify_enterprise_signature(self.body, "t=123", self.secret)
+        assert not Webhooks.verify_enterprise_signature(self.body, "", self.secret)
+
+
 class TestWebhookVerifySignature:
     """Test Webhooks.verify_signature() method"""
 

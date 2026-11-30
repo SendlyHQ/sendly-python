@@ -2862,6 +2862,10 @@ client.enterprise.webhooks.test()
 client.enterprise.webhooks.rotate_secret()
 client.enterprise.webhooks.delete()
 
+# Verify a delivery: X-Sendly-Signature is t=<timestamp>,v1=<hex>
+from sendly.webhooks import Webhooks
+valid = Webhooks.verify_enterprise_signature(raw_body, signature_header, secret)
+
 # Per-workspace webhooks
 client.enterprise.workspaces.set_webhook("ws_xxx", "https://acme.example/hooks/ws")
 client.enterprise.workspaces.list_webhooks("ws_xxx")

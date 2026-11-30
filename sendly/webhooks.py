@@ -340,6 +340,9 @@ class Webhooks:
         if not payload or not signature or not secret:
             return False
 
+        if signature.startswith("t="):
+            return Webhooks.verify_enterprise_signature(payload, signature, secret)
+
         try:
             if timestamp:
                 signed_payload = f"{timestamp}.{payload}"
@@ -359,6 +362,67 @@ class Webhooks:
             return hmac.compare_digest(signature, expected_signature)
         except Exception:
             return False
+
+    @staticmethod
+    def verify_enterprise_signature(
+        payload: str,
+        signature: str,
+        secret: str,
+        tolerance_seconds: int = SIGNATURE_TOLERANCE_SECONDS,
+    ) -> bool:
+        """
+        Verify an enterprise (account-level) webhook signature from Sendly.
+
+        Enterprise webhooks send ``X-Sendly-Signature: t=<timestamp>,v1=<hex>``,
+        where ``<hex>`` is the HMAC-SHA256 of ``<timestamp>.<raw body>`` keyed
+        with the enterprise signing secret. ``verify_signature`` also accepts
+        this format.
+
+        Args:
+            payload: Raw request body as string.
+            signature: X-Sendly-Signature header value.
+            secret: Your enterprise webhook signing secret.
+            tolerance_seconds: Maximum age of the webhook in seconds.
+
+        Returns:
+            True if signature is valid, False otherwise.
+
+        Example:
+            >>> is_valid = Webhooks.verify_enterprise_signature(
+            ...     raw_body,
+            ...     request.headers['X-Sendly-Signature'],
+            ...     ENTERPRISE_WEBHOOK_SECRET,
+            ... )
+        """
+        if not payload or not signature or not secret:
+            return False
+
+        timestamp = None
+        candidates = []
+        for part in signature.split(","):
+            key, sep, value = part.partition("=")
+            if not sep:
+                continue
+            key = key.strip()
+            value = value.strip()
+            if key == "t":
+                timestamp = value
+            elif key == "v1":
+                candidates.append(value)
+
+        if not timestamp or not timestamp.isdigit() or not candidates:
+            return False
+
+        if abs(time.time() - int(timestamp)) > tolerance_seconds:
+            return False
+
+        expected = hmac.new(
+            secret.encode("utf-8"),
+            f"{timestamp}.{payload}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+        return any(hmac.compare_digest(candidate, expected) for candidate in candidates)
 
     @staticmethod
     def parse_event(
