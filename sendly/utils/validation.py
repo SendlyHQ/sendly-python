@@ -225,9 +225,21 @@ def is_country_supported(country_code: str) -> bool:
     return country_code.upper() in ALL_SUPPORTED_COUNTRIES
 
 
+_GSM7_BASIC = frozenset(
+    "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+    "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+)
+
+_GSM7_EXTENSION = frozenset("\f^{}\\[~]|€")
+
+
 def calculate_segments(text: str) -> int:
     """
-    Calculate number of SMS segments for a message
+    Calculate number of SMS segments for a message, the way Sendly bills it.
+
+    GSM-7 extension characters count twice, and any character outside GSM-7
+    makes the whole message UCS-2 (70 characters in one segment, 67 per
+    segment once split, counted in UTF-16 units).
 
     Args:
         text: Message text
@@ -235,16 +247,21 @@ def calculate_segments(text: str) -> int:
     Returns:
         Number of SMS segments
     """
-    # Check if message contains non-GSM characters (requires UCS-2 encoding)
-    # Simple check: any character outside basic ASCII range
-    is_unicode = any(ord(c) > 127 for c in text)
+    septets = 0
+    is_gsm7 = True
+    for ch in text:
+        if ch in _GSM7_BASIC:
+            septets += 1
+        elif ch in _GSM7_EXTENSION:
+            septets += 2
+        else:
+            is_gsm7 = False
 
-    # GSM: 160 chars single, 153 chars per segment for multi
-    # UCS-2: 70 chars single, 67 chars per segment for multi
-    single_limit = 70 if is_unicode else 160
-    multi_limit = 67 if is_unicode else 153
+    length = septets if is_gsm7 else len(text.encode("utf-16-le")) // 2
+    single_limit = 160 if is_gsm7 else 70
+    multi_limit = 153 if is_gsm7 else 67
 
-    if len(text) <= single_limit:
+    if length <= single_limit:
         return 1
 
-    return (len(text) + multi_limit - 1) // multi_limit
+    return (length + multi_limit - 1) // multi_limit

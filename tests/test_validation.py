@@ -426,11 +426,11 @@ class TestCalculateSegments:
     def test_single_segment_unicode(self):
         """Test single segment unicode message"""
         assert calculate_segments("Hello 世界") == 1
-        assert calculate_segments("🌍" * 70) == 1
+        assert calculate_segments("🌍" * 35) == 1
 
     def test_multiple_segments_unicode(self):
         """Test multiple segment unicode message"""
-        assert calculate_segments("🌍" * 71) == 2
+        assert calculate_segments("🌍" * 36) == 2
         assert calculate_segments("世界" * 68) == 3
 
     def test_empty_message(self):
@@ -451,11 +451,20 @@ class TestCalculateSegments:
     def test_mixed_gsm_and_unicode(self):
         """Test mixed GSM and unicode (forces unicode encoding)"""
         # Emoji forces unicode encoding
-        text = "A" * 69 + "🌍"
-        assert calculate_segments(text) == 1  # 70 chars in unicode
+        text = "A" * 68 + "🌍"
+        assert calculate_segments(text) == 1
 
-        text = "A" * 70 + "🌍"
-        assert calculate_segments(text) == 2  # 71 chars in unicode
+        text = "A" * 69 + "🌍"
+        assert calculate_segments(text) == 2
+
+    def test_curly_quote_is_unicode(self):
+        assert calculate_segments("A" * 69 + "\u2019") == 1
+        assert calculate_segments("A" * 70 + "\u2019") == 2
+
+    def test_gsm_extension_characters_count_twice(self):
+        assert calculate_segments("€" * 80) == 1
+        assert calculate_segments("€" * 81) == 2
+        assert calculate_segments("é" * 160) == 1
 
     def test_newlines_and_whitespace(self):
         """Test newlines and whitespace"""

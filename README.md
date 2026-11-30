@@ -2402,6 +2402,12 @@ calculate_segments('Hello!')   # 1
 calculate_segments('A' * 200)  # 2
 ```
 
+`calculate_segments` counts segments the way the API bills them: GSM-7
+extension characters (`€ [ ] { } ~ ^ | \`) count twice, and any character
+outside GSM-7 (an emoji, a curly quote) makes the whole message UCS-2 (70
+characters, or 67 a segment once split). The `segments` on the message the API
+returns is what you are billed for.
+
 `get_country_from_phone` treats every `+1` number as `'US'` and returns `None`
 for a country it does not map.
 
