@@ -2027,6 +2027,108 @@ switched on), `insufficient_credits`, `call_not_active`,
 `call_not_transferable` (not an incoming phone call) and
 `transfer_in_progress`.
 
+### Click-to-call
+
+Place a call that a person takes instead of an AI agent, for a CRM where an
+agent clicks a lead's number. Join it from your own web app, or have Sendly
+ring your phone first and dial the lead once you pick up. The same calling
+hours, do-not-call list, lines and daily minutes apply, `consent` is
+optional, and the call is charged at the phone call rate.
+Ringing your phone first uses two lines, so that call costs twice the rate from the moment the lead answers, and counts as two lines and twice its minutes toward the daily limit.
+It is switched on
+workspace by workspace; until then these methods raise `SendlyError` with
+code `human_calls_not_enabled` (HTTP 404).
+
+```python
+# Join from a browser: hand call.join.token and call.join.url to your calling client
+call = client.calls.click_to_call(
+    "+15125550142",
+    {"type": "browser", "name": "Dana"},
+    metadata={"leadId": "lead_8812"},
+)
+print(call.join.expires_at)  # ten minutes from now
+
+# If the browser didn't join before the token expired, get a new one
+rejoined = client.calls.join_token(call.id)
+
+# Or ring your own phone first; the lead rings once you pick up
+bridged = client.calls.click_to_call("+15125550142", {"type": "phone", "number": "+15125550199"})
+print(bridged.connect.number, bridged.connect.answered_at)
+```
+
+`join_token` raises `call_not_joinable` (409) for a call that was not placed
+with `connect` type `browser`, and `call_ended` (409) once the call is over.
+
+### Schedule a call
+
+Have Sendly ring your phone at a time you choose, then dial the lead once you
+pick up. `scheduled_at` is an ISO 8601 time with a time zone, from 2 minutes
+to 30 days ahead, and both numbers must be inside calling hours then. The call
+comes back `scheduled` and nothing is dialled until that time. Then every
+check runs again (calling hours, do-not-call list, credits, lines and daily
+minutes); one that fails ends the call `failed` or `cancelled` with a
+`hangup_class` naming it, and it is not retried. It is also cancelled if, by
+then, the API key that scheduled it was revoked, the person who scheduled it
+left the workspace, either of them lost permission to place calls, or the
+account was suspended. Like any call that rings your phone first, it uses two
+lines and costs twice the phone call rate from the moment the lead answers.
+
+```python
+call = client.calls.schedule(
+    "+15125550142",
+    {"type": "phone", "number": "+15125550199"},
+    "2026-12-02T15:00:00Z",
+    remind_by_sms=True,
+)
+print(call.status, call.scheduled_at)  # scheduled 2026-12-02T15:00:00.000Z
+
+# Move it while it is still scheduled
+client.calls.reschedule(call.id, "2026-12-03T16:30:00Z")
+
+# Or cancel it before it rings: cancelled, hangup_class schedule_cancelled
+client.calls.cancel(call.id)
+```
+
+With `remind_by_sms=True`, when your phone doesn't pick up at the scheduled
+time Sendly texts it a reminder from the `from_` number (charged like any SMS,
+and only when that number can text yours). `cancel` and `reschedule` raise
+`call_not_scheduled` (409) once the call has rung or ended. List scheduled
+calls with `client.calls.list(status="scheduled")`; `call.scheduled` fires
+when a call is scheduled or moved, and `call.schedule_cancelled` when a
+scheduled call ends before it rings (you cancelled it, or a check failed when
+it was due; `hangup_class` says why).
+
+### Call notes and handover to a person (preview)
+
+Switch call summaries on and Sendly writes notes after each answered agent
+call: a summary, what the caller wanted, the outcome, next steps, sentiment
+and any follow-up time. Writing them costs nothing, and the `call.summarized`
+webhook fires when they are ready. Give an agent a `handover` and it can put
+the caller on hold, ring a person, brief them, and connect the call once they
+press 1 or say yes; if nobody takes it, the agent offers a call back or a
+text. A connected handover fires `call.transferred`.
+
+Both are in preview: until they are on for the workspace, the summary methods
+raise `call_summaries_not_enabled` (404) and sending `handover` raises
+`handover_not_enabled` (403).
+
+```python
+client.voice.call_summaries.update(enabled=True)
+
+notes = client.calls.summary(call_id)
+if notes.status == "ready":
+    print(notes.summary, notes.caller_intent, notes.next_steps)
+
+client.voice.agents.update(
+    agent_id,
+    handover={
+        "enabled": True,
+        "number": "+15125550142",
+        "when_to_hand_over": "The caller wants to cancel or asks about billing",
+    },
+)
+```
+
 ### Configure voice
 
 Everything a call depends on can be set up from code: switch voice on for a
@@ -2113,6 +2215,47 @@ address) and `invalid_address`; on HTTP 422 the closest valid address is in
 `e.response.model_extra['suggested']`. An agent's `tools.transfer_to` is the
 number it transfers a caller to when asked for a person.
 
+### Forward a number's calls
+
+Ring another US or Canadian phone, such as your mobile, when someone calls
+one of your numbers. When nobody answers within the ring time, the caller can
+leave a voicemail (recorded and transcribed onto the call) and get a text back
+from the number. Saving turns forwarding on straight away (voice on, mode
+`forward`) and replaces the settings as a whole, so anything you leave out goes
+back to its default: 25 seconds of ringing, the caller's number as caller ID
+where the carrier network allows it, voicemail on with a greeting that names
+your business, and no missed-call text. Removing forwarding puts the number
+back to ringing your team in the dashboard.
+
+The missed-call text goes out from the number only when it can send texts
+(toll-free verification or a 10DLC campaign) and the caller has not opted out;
+it costs normal SMS credits, and your business name is added in front unless
+the text already has it. Each forwarded minute costs the inbound rate plus the
+outbound rate. Reads need `calls:read`; saving and removing need a live key
+with `calls:write`. Call forwarding is switched on workspace by workspace;
+until it is on for yours these calls return 404 `forwarding_not_enabled`. A
+`forwardTo` that is the number itself, another of your Sendly numbers, or not
+a US or Canadian number returns 400 `invalid_forward_to`. Each call to a
+forwarding number carries `forwarding` (`to`, `outcome`, `voicemailTaken`,
+`missedCallText`) and sends the `call.forwarded`, `call.missed` and
+`call.voicemail` webhooks.
+
+```python
+fwd = client.voice.numbers.set_forwarding(
+    "+15125550123",
+    forward_to="+15125550199",
+    ring_timeout_secs=20,
+    missed_call_text={"enabled": True},
+)
+print(fwd.active, fwd.forward_to)  # True +15125550199
+
+current = client.voice.numbers.get_forwarding("+15125550123")
+
+# Stop forwarding; returns the VoiceNumber, ringing the dashboard again
+number = client.voice.numbers.delete_forwarding("+15125550123")
+print(number.voice_mode)  # ring_dashboard
+```
+
 ### Bring your own agent
 
 An agent's `kind` says who writes the replies: `sendly` (the default, from the
@@ -2187,6 +2330,25 @@ and each step is `address`, `connect`, `login` or `reply`. The result also
 carries `status` (the HTTP or SIP status, or None), `latency_ms` and `signed`.
 It needs the `calls:write` scope and a live key, takes no `idempotency_key`,
 and a workspace can run 10 tests a minute (`RateLimitError` after that).
+
+## Embed
+
+Show Sendly components (a conversation, an inbox, the verification status) inside your own app. Create a short-lived session on your server for each page view and put a URL from `urls` in an iframe. The token works for one workspace and the listed components until it expires, and never reveals your API key. Needs the `sms:read` and `sms:send` scopes.
+
+```python
+session = client.embed.create_session(
+    components=["conversation"],
+    contact_phone="+15555550123",
+    allowed_origins=["https://crm.example.com"],
+    expires_in_minutes=15,
+    theme={"accent_color": "#2563eb", "appearance": "system", "radius": "md"},
+)
+
+iframe_src = session.urls["conversation"]
+print(session.expires_at, session.test_mode)
+```
+
+Components are `conversation` (needs `contact_phone`), `inbox`, `verification-status` and `call-button` (shown disabled until calling from an embed is available). `allowed_origins` takes 1 to 5 https origins, scheme and host only. `expires_in_minutes` is 15 by default and 60 at most. `read_only=True` hides the composer. With an enterprise master key, `workspace_id` targets a workspace the enterprise owns. While embedded components are off for your account, the call raises a `SendlyError` with status 404 and code `embed_not_enabled`.
 
 ## Error Handling
 
@@ -2670,6 +2832,26 @@ Submit for review, charging the one-time $999 setup fee; needs `accept_terms=Tru
 
 Place a phone call handled by an AI agent (live key, `calls:write`). Returns the call while it is `ringing`; `from_` is required when more than one number is voice-enabled.
 
+#### `click_to_call(to, connect, *, from_=None, record=None, max_duration_secs=None, consent=None, metadata=None, idempotency_key=None) -> HumanCall`
+
+Place a call a person takes (live key, `calls:write`): `{"type": "browser"}` returns a join token in `join`; `{"type": "phone", "number": ...}` rings that phone first, then dials `to`.
+
+#### `join_token(id) -> HumanCall`
+
+A new ten-minute join token for a browser call placed with `click_to_call`.
+
+#### `schedule(to, connect, scheduled_at, *, remind_by_sms=None, from_=None, record=None, max_duration_secs=None, consent=None, metadata=None, idempotency_key=None) -> HumanCall`
+
+Schedule a call that rings your phone (`{"type": "phone", "number": ...}`) at `scheduled_at`, 2 minutes to 30 days ahead (live key, `calls:write`). Returns the call `scheduled`.
+
+#### `cancel(id, *, idempotency_key=None) -> Call`
+
+Cancel a scheduled call before it rings; it becomes `cancelled` with `hangup_class` `schedule_cancelled`.
+
+#### `reschedule(id, scheduled_at, *, idempotency_key=None) -> Call`
+
+Move a scheduled call to a new time while it is still `scheduled`.
+
 #### `list(*, limit=None, offset=None, status=None, direction=None, kind=None, agent_id=None, to=None, from_=None) -> CallListResponse`
 
 List calls newest first; `pagination.has_more` says whether another page exists. All arguments are keyword-only.
@@ -2778,6 +2960,47 @@ to 100 workspaces a call and returns a `BulkProvisionResult` with per-workspace
 outcomes. Provisioning is limited to 120 provisioning calls a minute and 1,000
 an hour (a `provision_bulk` call counts as one; `provision_rate_limit`); the client waits out the per-minute limit and raises
 the hourly one as `RateLimitError` unless a minute or less is left.
+
+### Add an agent (preview)
+
+`client.enterprise.agents.onboard()` adds an agent in one request: their
+workspace, a hosted opt-in page, a toll-free number, the toll-free
+verification, and optionally an invitation and an API key. It runs in the
+background and answers with an onboarding you read with `get()`. Your account
+needs the feature turned on; until then both calls raise 403
+`feature_disabled`.
+
+Leave out `toll_free_number` and a toll-free number is bought, which costs
+money. Pass the number already on the workspace's verification to reuse it.
+
+```python
+onboarding = client.enterprise.agents.onboard(
+    external_id="crm-agent-42",
+    name="Ada Lovelace Insurance",
+    business={
+        "businessName": "Ada Lovelace Insurance LLC",
+        "website": "https://adainsurance.example",
+        "address": {"street": "1 Main St", "city": "Austin", "state": "TX", "zip": "78701"},
+        "contact": {"firstName": "Ada", "lastName": "Lovelace", "email": "ada@adainsurance.example", "phone": "+15125550100"},
+        "brn": "12-3456789",
+        "useCase": "Insurance Services",
+        "useCaseSummary": "Policy reminders and quotes for customers who opted in.",
+        "sampleMessages": "Hi Ada, your policy renews on 1 Jan. Reply STOP to opt out.",
+    },
+    invite={"email": "ada@adainsurance.example", "role": "admin"},
+    api_key={"name": "CRM key", "type": "live"},
+)
+
+status = client.enterprise.agents.get(onboarding.id)
+for step in status.steps:
+    print(step.name, step.status, step.error.code if step.error else "")
+if status.api_key and status.api_key.key:
+    print("Store this now, it is shown once:", status.api_key.key)
+```
+
+The same `external_id` always returns the same onboarding. Sent again after a
+failure, it restarts from the failed step. The steps are `workspace`,
+`opt_in_page`, `phone_number`, `verification`, `invitation` and `api_key`.
 
 ### Workspace Management
 

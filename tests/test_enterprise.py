@@ -678,3 +678,104 @@ class TestOptOutSharing:
         assert _body(httpx_mock) == {"shareAcrossWorkspaces": False}
         assert result.share_across_workspaces is False
         await client.close()
+
+
+ONBOARDING = {
+    "id": "onb_" + "a" * 32,
+    "externalId": "crm-agent-42",
+    "status": "completed",
+    "workspaceId": "ws_9",
+    "optInPageUrl": "https://sendly.live/opt-in/ada",
+    "tollFreeNumber": "+18885550123",
+    "verificationId": "bv_9",
+    "verificationStatus": "submitted",
+    "invitationId": None,
+    "inviteAcceptUrl": None,
+    "apiKey": {"keyId": "key_9", "name": "CRM key", "keyPrefix": "sk_test_v1_a", "type": "test", "key": "sk_test_v1_secret"},
+    "steps": [
+        {"name": "workspace", "status": "completed", "startedAt": "2026-12-01T10:00:01.000Z", "completedAt": "2026-12-01T10:00:02.000Z", "error": None},
+        {"name": "invitation", "status": "skipped", "startedAt": None, "completedAt": None, "error": None},
+    ],
+    "error": None,
+    "createdAt": "2026-12-01T10:00:00.000Z",
+    "updatedAt": "2026-12-01T10:00:09.000Z",
+    "completedAt": "2026-12-01T10:00:09.000Z",
+}
+
+BUSINESS = {"businessName": "Ada LLC", "website": "https://ada.example"}
+
+
+class TestAgentOnboarding:
+    def test_onboard_sends_the_body_and_key(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/agents",
+            method="POST",
+            status_code=202,
+            json={**ONBOARDING, "status": "queued", "apiKey": None, "completedAt": None},
+        )
+
+        result = client.enterprise.agents.onboard(
+            external_id="crm-agent-42",
+            name="Ada",
+            business=BUSINESS,
+            api_key={"type": "test"},
+            idempotency_key="onboard-42",
+        )
+
+        request = httpx_mock.get_request()
+        assert request.headers["Idempotency-Key"] == "onboard-42"
+        assert json.loads(request.content) == {
+            "externalId": "crm-agent-42",
+            "name": "Ada",
+            "business": BUSINESS,
+            "apiKey": {"type": "test"},
+        }
+        assert result.status == "queued"
+        assert result.api_key is None
+        client.close()
+
+    def test_onboard_needs_an_external_id(self, api_key):
+        client = Sendly(api_key)
+        with pytest.raises(ValueError):
+            client.enterprise.agents.onboard(external_id=" ", name="Ada", business=BUSINESS)
+        client.close()
+
+    def test_get_reads_steps_and_the_key(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/agents/{ONBOARDING['id']}",
+            method="GET",
+            json=ONBOARDING,
+        )
+
+        result = client.enterprise.agents.get(ONBOARDING["id"])
+
+        assert result.workspace_id == "ws_9"
+        assert result.steps[1].status == "skipped"
+        assert result.api_key.key == "sk_test_v1_secret"
+        client.close()
+
+    @pytest.mark.asyncio
+    async def test_get_reads_a_failed_step_async(self, api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(api_key)
+        failed = {
+            **ONBOARDING,
+            "status": "failed",
+            "apiKey": None,
+            "steps": [
+                {"name": "workspace", "status": "failed", "startedAt": None, "completedAt": None, "error": {"code": "workspace_limit_reached", "message": "Full"}},
+            ],
+            "error": {"step": "workspace", "code": "workspace_limit_reached", "message": "Full"},
+        }
+        httpx_mock.add_response(
+            url=f"{BASE}/enterprise/agents/{ONBOARDING['id']}",
+            method="GET",
+            json=failed,
+        )
+
+        result = await client.enterprise.agents.get(ONBOARDING["id"])
+
+        assert result.error.code == "workspace_limit_reached"
+        assert result.steps[0].error.code == "workspace_limit_reached"
+        await client.close()

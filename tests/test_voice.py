@@ -16,7 +16,9 @@ from sendly import (
 )
 from sendly.errors import RateLimitError, SendlyError, ValidationError
 from sendly.types import (
+    CallForwarding,
     DeletedVoiceAgent,
+    VoiceForwarding,
     EmergencyAddress,
     SipTransport,
     Voice,
@@ -1756,4 +1758,217 @@ class TestVoiceDoNotCall:
         assert added.phone_number == "+15555550123"
         assert page.pagination.total == 1
         assert removed.deleted is True
+        await client.close()
+
+
+MOCK_FORWARDING = {
+    "object": "voice_forwarding",
+    "numberId": NUMBER_ID,
+    "phoneNumber": PHONE,
+    "active": True,
+    "forwardTo": "+15555550199",
+    "ringTimeoutSecs": 20,
+    "callerId": "caller",
+    "voicemail": {"enabled": True, "greeting": None},
+    "missedCallText": {"enabled": True, "body": None},
+    "createdAt": "2026-12-01T10:00:00.000Z",
+    "updatedAt": "2026-12-01T10:00:00.000Z",
+}
+
+
+class TestVoiceForwarding:
+    def test_get_forwarding(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{ENCODED_PHONE}/forwarding", method="GET", json=MOCK_FORWARDING
+        )
+
+        result = client.voice.numbers.get_forwarding(PHONE)
+
+        assert isinstance(result, VoiceForwarding)
+        assert result.forward_to == "+15555550199"
+        assert result.missed_call_text.enabled is True
+        assert result.voicemail.greeting is None
+        client.close()
+
+    def test_set_forwarding_sends_only_given_fields(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{NUMBER_ID}/forwarding", method="PUT", json=MOCK_FORWARDING
+        )
+
+        client.voice.numbers.set_forwarding(
+            NUMBER_ID,
+            forward_to="+15555550199",
+            ring_timeout_secs=20,
+            missed_call_text={"enabled": True},
+            idempotency_key="fwd-1",
+        )
+
+        request = httpx_mock.get_request()
+        assert request.method == "PUT"
+        assert request.headers["Idempotency-Key"] == "fwd-1"
+        assert _body(request) == {
+            "forwardTo": "+15555550199",
+            "ringTimeoutSecs": 20,
+            "missedCallText": {"enabled": True},
+        }
+        client.close()
+
+    def test_set_forwarding_requires_forward_to(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.voice.numbers.set_forwarding(NUMBER_ID, forward_to="")
+        with pytest.raises(ValidationError):
+            client.voice.numbers.set_forwarding("", forward_to="+15555550199")
+        assert httpx_mock.get_requests() == []
+        client.close()
+
+    def test_delete_forwarding_returns_the_number(
+        self, live_api_key, mock_voice_number, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        ringing = {**mock_voice_number, "voiceMode": "ring_dashboard", "agentId": None}
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{ENCODED_PHONE}/forwarding", method="DELETE", json=ringing
+        )
+
+        result = client.voice.numbers.delete_forwarding(PHONE)
+
+        assert isinstance(result, VoiceNumber)
+        assert result.voice_mode == "ring_dashboard"
+        client.close()
+
+    def test_forwarding_errors(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{ENCODED_PHONE}/forwarding",
+            method="GET",
+            status_code=404,
+            json={
+                "error": "forwarding_not_enabled",
+                "message": "Call forwarding isn't switched on for this workspace.",
+            },
+        )
+        with pytest.raises(SendlyError) as exc_info:
+            client.voice.numbers.get_forwarding(PHONE)
+        assert exc_info.value.code == "forwarding_not_enabled"
+        assert exc_info.value.status_code == 404
+        client.close()
+
+    def test_forward_mode_parses(self, mock_voice_number):
+        number = VoiceNumber.model_validate({**mock_voice_number, "voiceMode": "forward", "agentId": None})
+        assert number.voice_mode == VoiceMode.FORWARD.value
+
+    def test_call_forwarding_parses(self):
+        forwarding = CallForwarding.model_validate(
+            {
+                "to": "+15555550199",
+                "outcome": "no_answer",
+                "voicemailTaken": True,
+                "missedCallText": {"status": "skipped", "reason": "opted_out", "messageId": None},
+            }
+        )
+        assert forwarding.voicemail_taken is True
+        assert forwarding.missed_call_text.reason == "opted_out"
+
+    async def test_async_forwarding(self, live_api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{ENCODED_PHONE}/forwarding", method="PUT", json=MOCK_FORWARDING
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/numbers/{ENCODED_PHONE}/forwarding", method="GET", json=MOCK_FORWARDING
+        )
+
+        saved = await client.voice.numbers.set_forwarding(
+            PHONE, forward_to="+15555550199", caller_id="number"
+        )
+        read = await client.voice.numbers.get_forwarding(PHONE)
+
+        assert saved.active is True
+        assert read.ring_timeout_secs == 20
+        assert _body(httpx_mock.get_requests()[0]) == {"forwardTo": "+15555550199", "callerId": "number"}
+        await client.close()
+
+
+class TestCallNotesAndHandover:
+    def test_call_summaries_get_and_update(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/call-summaries",
+            method="GET",
+            json={"object": "voice_call_summary_settings", "enabled": False},
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/call-summaries",
+            method="PATCH",
+            json={"object": "voice_call_summary_settings", "enabled": True},
+        )
+
+        current = client.voice.call_summaries.get()
+        saved = client.voice.call_summaries.update(enabled=True, idempotency_key="summaries-on")
+
+        assert current.enabled is False
+        assert saved.enabled is True
+        patch = httpx_mock.get_requests()[1]
+        assert _body(patch) == {"enabled": True}
+        assert patch.headers["Idempotency-Key"] == "summaries-on"
+        client.close()
+
+    def test_call_summaries_update_rejects_non_bool(self, live_api_key):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.voice.call_summaries.update(enabled="yes")
+        client.close()
+
+    def test_call_summaries_not_enabled(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/call-summaries",
+            method="GET",
+            status_code=404,
+            json={
+                "error": "call_summaries_not_enabled",
+                "message": "Call summaries aren't switched on for this workspace yet.",
+            },
+        )
+        with pytest.raises(SendlyError) as exc_info:
+            client.voice.call_summaries.get()
+        assert exc_info.value.code == "call_summaries_not_enabled"
+        client.close()
+
+    def test_update_sends_handover_in_camel_case(
+        self, live_api_key, mock_agent, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        agent = {
+            **mock_agent,
+            "handover": {"enabled": True, "number": "+15555550142", "whenToHandOver": "billing"},
+        }
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/agents/{AGENT_ID}", method="PATCH", json=agent
+        )
+
+        out = client.voice.agents.update(
+            AGENT_ID,
+            handover={"enabled": True, "number": "+15555550142", "when_to_hand_over": "billing"},
+        )
+
+        assert _body(httpx_mock.get_request()) == {
+            "handover": {"enabled": True, "number": "+15555550142", "whenToHandOver": "billing"}
+        }
+        assert out.handover is not None
+        assert out.handover.when_to_hand_over == "billing"
+        client.close()
+
+    async def test_async_call_summaries(self, live_api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/voice/call-summaries",
+            method="PATCH",
+            json={"object": "voice_call_summary_settings", "enabled": False},
+        )
+        saved = await client.voice.call_summaries.update(enabled=False)
+        assert saved.enabled is False
         await client.close()

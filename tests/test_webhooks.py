@@ -862,6 +862,8 @@ class TestWebhookEventTypeSourceOfTruth:
             "call.started",
             "call.completed",
             "call.recording.ready",
+            "call.scheduled",
+            "call.schedule_cancelled",
             "conversation.updated",
             "draft.created",
             "contact.auto_flagged",

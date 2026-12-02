@@ -953,6 +953,13 @@ class WebhookEventType(str, Enum):
     CALL_STARTED = "call.started"
     CALL_COMPLETED = "call.completed"
     CALL_RECORDING_READY = "call.recording.ready"
+    CALL_SCHEDULED = "call.scheduled"
+    CALL_SCHEDULE_CANCELLED = "call.schedule_cancelled"
+    CALL_FORWARDED = "call.forwarded"
+    CALL_MISSED = "call.missed"
+    CALL_VOICEMAIL = "call.voicemail"
+    CALL_SUMMARIZED = "call.summarized"
+    CALL_TRANSFERRED = "call.transferred"
     SHORT_CODE_ACTION_REQUIRED = "short_code.action_required"
     SHORT_CODE_REJECTED = "short_code.rejected"
     SHORT_CODE_FILED = "short_code.filed"
@@ -4284,10 +4291,12 @@ class RcsRegistration(BaseModel):
 
 
 class CallStatus(str, Enum):
-    """Where a call is in its life. ``ringing`` and ``active`` are live; the
-    rest are terminal. ``suspended`` can appear on an internal call whose
-    media dropped and may recover."""
+    """Where a call is in its life. ``scheduled`` is waiting for its
+    ``scheduled_at``; ``ringing`` and ``active`` are live; the rest are
+    terminal. ``suspended`` can appear on an internal call whose media
+    dropped and may recover."""
 
+    SCHEDULED = "scheduled"
     RINGING = "ringing"
     ACTIVE = "active"
     COMPLETED = "completed"
@@ -4388,6 +4397,74 @@ class CallTransferFailureReason(str, Enum):
     UNKNOWN = "unknown"
 
 
+class VoiceForwardingVoicemail(BaseModel):
+    """Voicemail for a forwarded call nobody answered"""
+
+    enabled: bool = Field(..., description="Whether a missed caller can leave a voicemail")
+    greeting: Optional[str] = Field(
+        default=None, description="What the caller hears first; None uses the default greeting"
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VoiceForwardingMissedCallText(BaseModel):
+    """The text sent back to a caller nobody answered"""
+
+    enabled: bool = Field(..., description="Whether a missed caller gets a text from the number")
+    body: Optional[str] = Field(default=None, description="The text; None sends the default")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VoiceForwarding(BaseModel):
+    """Where a number forwards its calls, and what happens when nobody answers"""
+
+    object: str = Field(default="voice_forwarding", description="Always 'voice_forwarding'")
+    number_id: str = Field(..., alias="numberId", description="The forwarding number's id")
+    phone_number: str = Field(..., alias="phoneNumber", description="The forwarding number in E.164")
+    active: bool = Field(..., description="True while calls are forwarded (voice_mode is forward)")
+    forward_to: str = Field(..., alias="forwardTo", description="The phone that rings, in E.164")
+    ring_timeout_secs: int = Field(
+        ..., alias="ringTimeoutSecs", description="Seconds it rings before the call counts as missed"
+    )
+    caller_id: str = Field(
+        ..., alias="callerId", description="caller | number: the caller ID the forwarded call shows"
+    )
+    voicemail: VoiceForwardingVoicemail
+    missed_call_text: VoiceForwardingMissedCallText = Field(..., alias="missedCallText")
+    created_at: str = Field(..., alias="createdAt", description="ISO 8601")
+    updated_at: str = Field(..., alias="updatedAt", description="ISO 8601")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallForwardingMissedCallText(BaseModel):
+    """What happened to the text sent to a missed caller"""
+
+    status: str = Field(..., description="sent | skipped | failed")
+    reason: Optional[str] = Field(default=None, description="Why it was skipped or failed")
+    message_id: Optional[str] = Field(default=None, alias="messageId")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallForwarding(BaseModel):
+    """What happened to a call the number forwarded"""
+
+    to: str = Field(..., description="The phone it rang, in E.164")
+    outcome: str = Field(
+        ...,
+        description="ringing | answered | no_answer | busy | failed | caller_hung_up | skipped",
+    )
+    voicemail_taken: bool = Field(default=False, alias="voicemailTaken")
+    missed_call_text: Optional[CallForwardingMissedCallText] = Field(
+        default=None, alias="missedCallText"
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class CallTransfer(BaseModel):
     """The latest transfer on a call"""
 
@@ -4413,6 +4490,106 @@ class CallTranscriptLine(BaseModel):
     speaker: str = Field(..., description="caller | agent")
     text: str = Field(..., description="What was said")
     at_ms: int = Field(..., alias="atMs", description="Milliseconds since the call was answered")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallConnect(BaseModel):
+    """How the person on a call placed with ``calls.click_to_call()`` joins it"""
+
+    type: str = Field(
+        ...,
+        description=(
+            "browser when the person joins from a browser with a join token, phone "
+            "when Sendly rang their phone first and then dialled the number"
+        ),
+    )
+    number: Optional[str] = Field(
+        default=None, description="The phone Sendly rang first (E.164); None for browser"
+    )
+    answered_at: Optional[str] = Field(
+        default=None,
+        alias="answeredAt",
+        description="When that phone picked up (ISO 8601); None until then, and for browser",
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallSummary(BaseModel):
+    """AI-written notes on an answered call (preview)"""
+
+    object: str = Field(default="call_summary", description="Always 'call_summary'")
+    call_id: str = Field(..., alias="callId", description="The call the notes belong to")
+    status: str = Field(
+        ...,
+        description=(
+            "none | pending | ready | failed | skipped; the text fields are set "
+            "only when ready"
+        ),
+    )
+    summary: Optional[str] = Field(default=None, description="What happened on the call")
+    caller_intent: Optional[str] = Field(
+        default=None, alias="callerIntent", description="What the other party wanted"
+    )
+    outcome: Optional[str] = Field(default=None, description="How the call ended for them")
+    next_steps: List[str] = Field(
+        default_factory=list, alias="nextSteps", description="Up to 5 follow-up actions"
+    )
+    sentiment: Optional[str] = Field(
+        default=None, description="positive | neutral | negative | mixed"
+    )
+    follow_up_at: Optional[str] = Field(
+        default=None,
+        alias="followUpAt",
+        description="When they asked to be contacted again (ISO 8601)",
+    )
+    failure_reason: Optional[str] = Field(
+        default=None,
+        alias="failureReason",
+        description=(
+            "no_transcript | empty_transcript | model_error | model_unavailable | "
+            "no_notes; None unless failed or skipped"
+        ),
+    )
+    completed_at: Optional[str] = Field(
+        default=None, alias="completedAt", description="When the notes were written (ISO 8601)"
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallJoin(BaseModel):
+    """What a browser needs to join a call placed with connect type browser"""
+
+    token: str = Field(..., description="A signed token that lets one browser join this call only")
+    url: str = Field(..., description="The address the calling client connects to with token")
+    expires_at: str = Field(
+        ...,
+        alias="expiresAt",
+        description="When token stops working (ISO 8601), ten minutes after it was issued",
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class CallHandover(BaseModel):
+    """An AI agent's warm handover to a person (preview)"""
+
+    to: str = Field(..., description="The person's number, in E.164")
+    status: str = Field(..., description="dialing | connected | failed")
+    reason: str = Field(default="", description="Why the agent handed over")
+    briefing: str = Field(default="", description="What the agent told the person")
+    failure_reason: Optional[str] = Field(
+        default=None,
+        alias="failureReason",
+        description="declined | no_answer | voicemail | failed | caller_left; None unless failed",
+    )
+    accepted_by: Optional[str] = Field(
+        default=None, alias="acceptedBy", description="keypad | voice; None until accepted"
+    )
+    started_at: str = Field(..., alias="startedAt", description="ISO 8601")
+    connected_at: Optional[str] = Field(default=None, alias="connectedAt", description="ISO 8601")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -4465,8 +4642,8 @@ class Call(BaseModel):
         default=None,
         alias="hangupClass",
         description=(
-            "Why the call ended, for example normal, max_duration, silence_timeout "
-            "or agent_error; None while live"
+            "Why the call ended, for example normal, max_duration, silence_timeout, "
+            "agent_error or schedule_cancelled; None while live"
         ),
     )
     agent_kind: Optional[str] = Field(
@@ -4489,6 +4666,10 @@ class Call(BaseModel):
         default=None,
         description="The latest transfer on the call; None when it was never transferred",
     )
+    forwarding: Optional["CallForwarding"] = Field(
+        default=None,
+        description="Set only on a call the number forwarded to another phone",
+    )
     recording_status: Optional[str] = Field(
         default=None,
         alias="recordingStatus",
@@ -4497,12 +4678,35 @@ class Call(BaseModel):
     metadata: Dict[str, str] = Field(
         default_factory=dict, description="The key/value pairs attached on create"
     )
+    connect: Optional[CallConnect] = Field(
+        default=None,
+        description=(
+            "Only on a call placed with calls.click_to_call(): how the person joins it. "
+            "None on every other call"
+        ),
+    )
+    scheduled_at: Optional[str] = Field(
+        default=None,
+        alias="scheduledAt",
+        description=(
+            "When Sendly rings your phone for a call placed with calls.schedule() "
+            "(ISO 8601). Present only on such a call, before and after it rings"
+        ),
+    )
     transcript: Optional[List[CallTranscriptLine]] = Field(
         default=None,
         description=(
             "Only on calls.get() and only for agent-handled calls; None otherwise. "
             "An empty list means nothing was said."
         ),
+    )
+    summary: Optional[CallSummary] = Field(
+        default=None,
+        description="The call's AI notes; only on calls.get() once call summaries are on",
+    )
+    handover: Optional[CallHandover] = Field(
+        default=None,
+        description="The agent's handover to a person; only on calls.get() when there was one",
     )
 
     model_config = ConfigDict(populate_by_name=True)
@@ -4524,6 +4728,15 @@ class CallListResponse(BaseModel):
 
     data: List[Call] = Field(..., description="Calls, newest first")
     pagination: CallPagination = Field(..., description="Paging details")
+
+
+class HumanCall(Call):
+    """A call placed with ``calls.click_to_call()``, with what a browser needs to join it"""
+
+    join: Optional[CallJoin] = Field(
+        default=None,
+        description="How to join from a browser; None when connect.type is phone",
+    )
 
 
 class CallRecording(BaseModel):
@@ -4664,6 +4877,7 @@ class VoiceMode(str, Enum):
     NONE = "none"
     RING_DASHBOARD = "ring_dashboard"
     AGENT = "agent"
+    FORWARD = "forward"
 
 
 class EmergencyAddress(BaseModel):
@@ -4719,7 +4933,7 @@ class VoiceNumber(BaseModel):
         ..., alias="voiceEnabled", description="Whether the number takes and places calls"
     )
     voice_mode: str = Field(
-        ..., alias="voiceMode", description="none | ring_dashboard | agent (see VoiceMode)"
+        ..., alias="voiceMode", description="none | ring_dashboard | agent | forward (see VoiceMode)"
     )
     agent_id: Optional[str] = Field(
         default=None,
@@ -4981,6 +5195,27 @@ VoiceAgentConnectionInput = Union[
 ]
 
 
+class VoiceAgentHandover(BaseModel):
+    """An agent's warm handover to a person (preview)"""
+
+    enabled: bool = Field(default=False, description="Whether the agent hands callers to a person")
+    number: Optional[str] = Field(default=None, description="The person's number, in E.164")
+    when_to_hand_over: str = Field(
+        default="",
+        alias="whenToHandOver",
+        description="When to hand over, besides the caller asking for a person",
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VoiceCallSummarySettings(BaseModel):
+    """Whether AI notes are written after each answered call (preview)"""
+
+    object: str = Field(default="voice_call_summary_settings")
+    enabled: bool = Field(..., description="Off by default")
+
+
 class VoiceAgent(BaseModel):
     """An AI agent that answers and places phone calls"""
 
@@ -5021,6 +5256,10 @@ class VoiceAgent(BaseModel):
     )
     tools: VoiceAgentTools = Field(
         default_factory=VoiceAgentTools, description="What the agent may do on a call"
+    )
+    handover: Optional[VoiceAgentHandover] = Field(
+        default=None,
+        description="The agent's handover to a person; None until one is set (preview)",
     )
     can_send_sms: bool = Field(
         default=False,
@@ -5864,3 +6103,116 @@ class ShortCodeSubmitInput(ShortCodeApplicationInput):
             "Submit is refused with short_code_invalid_application until True"
         ),
     )
+
+
+class AgentOnboardingStepError(BaseModel):
+    """Why an onboarding step failed"""
+
+    code: str = Field(..., description="A stable error code, such as workspace_limit_reached")
+    message: str = Field(..., description="What went wrong and what to change, in plain words")
+
+
+class AgentOnboardingStep(BaseModel):
+    """One step of an agent onboarding"""
+
+    name: str = Field(
+        ...,
+        description="workspace | opt_in_page | phone_number | verification | invitation | api_key",
+    )
+    status: str = Field(..., description="pending | running | completed | skipped | failed")
+    started_at: Optional[str] = Field(default=None, alias="startedAt")
+    completed_at: Optional[str] = Field(default=None, alias="completedAt")
+    error: Optional[AgentOnboardingStepError] = None
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class EmbedComponent(str, Enum):
+    """A component an embed session may show. ``call-button`` is shown
+    disabled until calling from an embed is available."""
+
+    CONVERSATION = "conversation"
+    INBOX = "inbox"
+    VERIFICATION_STATUS = "verification-status"
+    CALL_BUTTON = "call-button"
+
+
+class EmbedTheme(BaseModel):
+    """How the embedded components look"""
+
+    accent_color: Optional[str] = Field(
+        default=None, alias="accentColor", description="Hex accent color, or None for the default"
+    )
+    appearance: str = Field(default="system", description="light | dark | system")
+    radius: str = Field(default="md", description="none | sm | md | lg | full")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class AgentOnboardingApiKey(BaseModel):
+    """The API key an onboarding created"""
+
+    key_id: str = Field(..., alias="keyId")
+    name: Optional[str] = None
+    key_prefix: Optional[str] = Field(default=None, alias="keyPrefix")
+    type: Optional[str] = None
+    key: Optional[str] = Field(
+        default=None,
+        description="The secret. Only on the first read after the api_key step completes",
+    )
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class AgentOnboardingError(BaseModel):
+    """The step that stopped a failed onboarding, and why"""
+
+    step: str
+    code: str
+    message: str
+
+
+class AgentOnboarding(BaseModel):
+    """Response from ``client.enterprise.agents.onboard()`` and ``.get()``"""
+
+    id: str = Field(..., description="The onboarding's id, onb_ and 32 hex characters")
+    external_id: str = Field(..., alias="externalId")
+    status: str = Field(..., description="queued | running | completed | failed")
+    workspace_id: Optional[str] = Field(default=None, alias="workspaceId")
+    opt_in_page_url: Optional[str] = Field(default=None, alias="optInPageUrl")
+    toll_free_number: Optional[str] = Field(default=None, alias="tollFreeNumber")
+    verification_id: Optional[str] = Field(default=None, alias="verificationId")
+    verification_status: Optional[str] = Field(default=None, alias="verificationStatus")
+    invitation_id: Optional[str] = Field(default=None, alias="invitationId")
+    invite_accept_url: Optional[str] = Field(default=None, alias="inviteAcceptUrl")
+    api_key: Optional[AgentOnboardingApiKey] = Field(default=None, alias="apiKey")
+    steps: List[AgentOnboardingStep] = Field(default_factory=list)
+    error: Optional[AgentOnboardingError] = None
+    created_at: str = Field(..., alias="createdAt")
+    updated_at: str = Field(..., alias="updatedAt")
+    completed_at: Optional[str] = Field(default=None, alias="completedAt")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class EmbedSession(BaseModel):
+    """Response from ``client.embed.create_session()``. Hand ``token`` or a
+    URL from ``urls`` to the browser, never your API key."""
+
+    object: str = Field(default="embed_session")
+    id: str = Field(..., description="The session's id, embs_...")
+    token: str = Field(..., description="The signed token the components use")
+    workspace_id: str = Field(..., alias="workspaceId")
+    components: List[str] = Field(default_factory=list)
+    allowed_origins: List[str] = Field(default_factory=list, alias="allowedOrigins")
+    contact_phone: Optional[str] = Field(default=None, alias="contactPhone")
+    read_only: bool = Field(default=False, alias="readOnly")
+    theme: EmbedTheme = Field(default_factory=EmbedTheme)
+    urls: Dict[str, str] = Field(
+        default_factory=dict, description="A ready-to-frame page per component"
+    )
+    test_mode: bool = Field(default=False, alias="testMode")
+    expires_at: str = Field(..., alias="expiresAt")
+    created_at: str = Field(..., alias="createdAt")
+
+    model_config = ConfigDict(populate_by_name=True)

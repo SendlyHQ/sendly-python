@@ -31,6 +31,8 @@ from sendly.types import (
     CallTransferStatus,
     CallConsent,
     CallConsentType,
+    CallJoin,
+    HumanCall,
     OwnedNumbersResponse,
     VoiceAgentKind,
 )
@@ -580,6 +582,380 @@ class TestCallsList:
         assert exc_info.value.code == "invalid_response"
 
         client.close()
+
+
+JOIN = {
+    "token": "join-token-placeholder",
+    "url": "wss://voice.example.com",
+    "expiresAt": "2026-09-12T14:13:11.000Z",
+}
+
+
+@pytest.fixture
+def mock_browser_call(mock_call):
+    return {
+        **mock_call,
+        "handledBy": "dashboard",
+        "agentId": None,
+        "callerName": "Dana",
+        "connect": {"type": "browser", "number": None, "answeredAt": None},
+        "join": JOIN,
+    }
+
+
+class TestCallsClickToCall:
+    def test_browser_call_returns_the_join_token(self, live_api_key, mock_browser_call, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=mock_browser_call)
+
+        result = client.calls.click_to_call(
+            "+15555550123", {"type": "browser", "name": "Dana"}, metadata={"leadId": "lead_8812"}
+        )
+
+        assert isinstance(result, HumanCall)
+        assert isinstance(result.join, CallJoin)
+        assert result.join.expires_at == "2026-09-12T14:13:11.000Z"
+        assert result.connect.type == "browser"
+        assert result.connect.number is None
+        assert _body(httpx_mock) == {
+            "to": "+15555550123",
+            "connect": {"type": "browser", "name": "Dana"},
+            "metadata": {"leadId": "lead_8812"},
+        }
+        assert AUTO_KEY.match(httpx_mock.get_request().headers["Idempotency-Key"])
+
+    def test_phone_call_rings_your_phone_first(self, live_api_key, mock_browser_call, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        phone = {
+            **mock_browser_call,
+            "connect": {"type": "phone", "number": "+15555550142", "answeredAt": None},
+            "join": None,
+        }
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=phone)
+
+        result = client.calls.click_to_call(
+            "+15555550123",
+            {"type": "phone", "number": "+15555550142"},
+            from_="+15555550188",
+            record=True,
+            max_duration_secs=900,
+            consent=CONSENT,
+            idempotency_key="ctc-1",
+        )
+
+        assert result.join is None
+        assert result.connect.number == "+15555550142"
+        assert _body(httpx_mock) == {
+            "to": "+15555550123",
+            "connect": {"type": "phone", "number": "+15555550142"},
+            "from": "+15555550188",
+            "record": True,
+            "maxDurationSecs": 900,
+            "consent": CONSENT_WIRE,
+        }
+        assert httpx_mock.get_request().headers["Idempotency-Key"] == "ctc-1"
+
+    def test_rejects_a_bad_connect_locally(self, live_api_key):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.calls.click_to_call("+15555550123", {"type": "sip"})
+        with pytest.raises(ValidationError):
+            client.calls.click_to_call("+15555550123", {"type": "phone"})
+        with pytest.raises(ValidationError):
+            client.calls.click_to_call("", {"type": "browser"})
+
+    def test_surfaces_human_calls_not_enabled(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls",
+            method="POST",
+            status_code=404,
+            json={
+                "error": "human_calls_not_enabled",
+                "message": "Calls you take yourself over the API aren't enabled for this workspace yet.",
+            },
+        )
+        with pytest.raises(SendlyError) as exc:
+            client.calls.click_to_call("+15555550123", {"type": "browser"})
+        assert exc.value.code == "human_calls_not_enabled"
+
+    def test_join_token(self, live_api_key, mock_browser_call, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/token", method="POST", status_code=200, json=mock_browser_call
+        )
+
+        result = client.calls.join_token(CALL_ID)
+
+        assert result.join.url == "wss://voice.example.com"
+
+    def test_join_token_requires_an_id(self, live_api_key):
+        with pytest.raises(ValidationError):
+            Sendly(live_api_key).calls.join_token("")
+
+    def test_join_token_surfaces_call_not_joinable(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/token",
+            method="POST",
+            status_code=409,
+            json={
+                "error": "call_not_joinable",
+                "message": "Only calls placed with connect type browser can be joined from a browser.",
+            },
+        )
+        with pytest.raises(SendlyError) as exc:
+            client.calls.join_token(CALL_ID)
+        assert exc.value.code == "call_not_joinable"
+
+    @pytest.mark.asyncio
+    async def test_async_click_to_call_and_join_token(self, live_api_key, mock_browser_call, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=mock_browser_call)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/token", method="POST", status_code=200, json=mock_browser_call
+        )
+        async with AsyncSendly(live_api_key) as client:
+            placed = await client.calls.click_to_call("+15555550123", {"type": "browser"})
+            rejoined = await client.calls.join_token(CALL_ID)
+        assert placed.join.token == "join-token-placeholder"
+        assert rejoined.connect.type == "browser"
+
+
+SCHEDULED_AT = "2026-12-02T15:00:00.000Z"
+
+
+@pytest.fixture
+def mock_scheduled_call(mock_call):
+    return {
+        **mock_call,
+        "status": "scheduled",
+        "handledBy": "dashboard",
+        "agentId": None,
+        "connect": {"type": "phone", "number": "+15555550142", "answeredAt": None},
+        "scheduledAt": SCHEDULED_AT,
+        "join": None,
+    }
+
+
+class TestCallsSchedule:
+    def test_schedule_sends_scheduled_at_and_parses_it(
+        self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=mock_scheduled_call)
+
+        result = client.calls.schedule(
+            "+15555550123",
+            {"type": "phone", "number": "+15555550142", "name": "Dana"},
+            "2026-12-02T15:00:00Z",
+            remind_by_sms=True,
+            from_="+15555550188",
+            metadata={"leadId": "lead_8812"},
+        )
+
+        assert isinstance(result, HumanCall)
+        assert result.status == CallStatus.SCHEDULED
+        assert result.scheduled_at == SCHEDULED_AT
+        assert result.join is None
+        assert result.connect.number == "+15555550142"
+        request = httpx_mock.get_request()
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/calls"
+        assert AUTO_KEY.match(request.headers["Idempotency-Key"])
+        assert _body(httpx_mock) == {
+            "to": "+15555550123",
+            "connect": {"type": "phone", "number": "+15555550142", "name": "Dana"},
+            "scheduledAt": "2026-12-02T15:00:00Z",
+            "remindBySms": True,
+            "from": "+15555550188",
+            "metadata": {"leadId": "lead_8812"},
+        }
+        client.close()
+
+    def test_schedule_leaves_out_unset_options(
+        self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=mock_scheduled_call)
+
+        client.calls.schedule(
+            "+15555550123",
+            {"type": "phone", "number": "+15555550142"},
+            "2026-12-02T15:00:00Z",
+            idempotency_key="sched-1",
+        )
+
+        assert _body(httpx_mock) == {
+            "to": "+15555550123",
+            "connect": {"type": "phone", "number": "+15555550142"},
+            "scheduledAt": "2026-12-02T15:00:00Z",
+        }
+        assert httpx_mock.get_request().headers["Idempotency-Key"] == "sched-1"
+        client.close()
+
+    def test_schedule_rejects_bad_input_locally(self, live_api_key):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.calls.schedule("+15555550123", {"type": "browser"}, "2026-12-02T15:00:00Z")
+        with pytest.raises(ValidationError):
+            client.calls.schedule("+15555550123", {"type": "phone"}, "2026-12-02T15:00:00Z")
+        with pytest.raises(ValidationError):
+            client.calls.schedule("+15555550123", {"type": "phone", "number": "+15555550142"}, "")
+        with pytest.raises(ValidationError):
+            client.calls.schedule("", {"type": "phone", "number": "+15555550142"}, "2026-12-02T15:00:00Z")
+        client.close()
+
+    def test_schedule_surfaces_outside_calling_hours(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls",
+            method="POST",
+            status_code=422,
+            json={
+                "error": "outside_calling_hours",
+                "message": "That time is outside calling hours for one of the numbers.",
+            },
+        )
+        with pytest.raises(SendlyError) as exc:
+            client.calls.schedule(
+                "+15555550123", {"type": "phone", "number": "+15555550142"}, "2026-12-02T03:00:00Z"
+            )
+        assert exc.value.code == "outside_calling_hours"
+        client.close()
+
+    def test_cancel(self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/cancel",
+            method="POST",
+            json={
+                **mock_scheduled_call,
+                "status": "cancelled",
+                "hangupClass": "schedule_cancelled",
+                "billing": "unbilled",
+            },
+        )
+
+        result = client.calls.cancel(CALL_ID, idempotency_key="cancel-1")
+
+        assert isinstance(result, Call)
+        assert result.status == CallStatus.CANCELLED
+        assert result.hangup_class == "schedule_cancelled"
+        assert result.scheduled_at == SCHEDULED_AT
+        request = httpx_mock.get_request()
+        assert request.method == "POST"
+        assert request.url.path == f"/api/v1/calls/{CALL_ID}/cancel"
+        assert request.headers["Idempotency-Key"] == "cancel-1"
+        assert _body(httpx_mock) == {}
+        client.close()
+
+    def test_cancel_sends_an_automatic_idempotency_key(
+        self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock
+    ):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/cancel",
+            method="POST",
+            json={**mock_scheduled_call, "status": "cancelled", "hangupClass": "schedule_cancelled"},
+        )
+        client.calls.cancel(CALL_ID)
+        assert AUTO_KEY.match(httpx_mock.get_request().headers["Idempotency-Key"])
+        client.close()
+
+    def test_cancel_surfaces_call_not_scheduled(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/cancel",
+            method="POST",
+            status_code=409,
+            json={"error": "call_not_scheduled", "message": "This call has already rung or ended."},
+        )
+        with pytest.raises(SendlyError) as exc:
+            client.calls.cancel(CALL_ID)
+        assert exc.value.code == "call_not_scheduled"
+        client.close()
+
+    def test_cancel_requires_an_id(self, live_api_key):
+        with pytest.raises(ValidationError):
+            Sendly(live_api_key).calls.cancel("")
+
+    def test_reschedule(self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}",
+            method="PATCH",
+            json={**mock_scheduled_call, "scheduledAt": "2026-12-03T16:30:00.000Z"},
+        )
+
+        result = client.calls.reschedule(CALL_ID, "2026-12-03T16:30:00Z")
+
+        assert result.status == CallStatus.SCHEDULED
+        assert result.scheduled_at == "2026-12-03T16:30:00.000Z"
+        request = httpx_mock.get_request()
+        assert request.method == "PATCH"
+        assert request.url.path == f"/api/v1/calls/{CALL_ID}"
+        assert _body(httpx_mock) == {"scheduledAt": "2026-12-03T16:30:00Z"}
+        client.close()
+
+    def test_reschedule_requires_id_and_time(self, live_api_key):
+        client = Sendly(live_api_key)
+        with pytest.raises(ValidationError):
+            client.calls.reschedule("", "2026-12-03T16:30:00Z")
+        with pytest.raises(ValidationError):
+            client.calls.reschedule(CALL_ID, "")
+        client.close()
+
+    def test_reschedule_surfaces_call_not_scheduled(self, live_api_key, httpx_mock: HTTPXMock):
+        client = Sendly(live_api_key, max_retries=0)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}",
+            method="PATCH",
+            status_code=409,
+            json={"error": "call_not_scheduled", "message": "This call has already rung or ended."},
+        )
+        with pytest.raises(SendlyError) as exc:
+            client.calls.reschedule(CALL_ID, "2026-12-03T16:30:00Z")
+        assert exc.value.code == "call_not_scheduled"
+        client.close()
+
+    def test_list_scheduled(self, api_key, mock_scheduled_call, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls?status=scheduled",
+            method="GET",
+            json={
+                "data": [mock_scheduled_call],
+                "pagination": {"total": 1, "limit": 50, "offset": 0, "hasMore": False},
+            },
+        )
+        page = client.calls.list(status=CallStatus.SCHEDULED)
+        assert page.data[0].scheduled_at == SCHEDULED_AT
+        client.close()
+
+    @pytest.mark.asyncio
+    async def test_async_schedule_cancel_and_reschedule(
+        self, live_api_key, mock_scheduled_call, httpx_mock: HTTPXMock
+    ):
+        httpx_mock.add_response(url=f"{BASE}/calls", method="POST", status_code=201, json=mock_scheduled_call)
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}",
+            method="PATCH",
+            json={**mock_scheduled_call, "scheduledAt": "2026-12-03T16:30:00.000Z"},
+        )
+        httpx_mock.add_response(
+            url=f"{BASE}/calls/{CALL_ID}/cancel",
+            method="POST",
+            json={**mock_scheduled_call, "status": "cancelled", "hangupClass": "schedule_cancelled"},
+        )
+        async with AsyncSendly(live_api_key) as client:
+            scheduled = await client.calls.schedule(
+                "+15555550123", {"type": "phone", "number": "+15555550142"}, "2026-12-02T15:00:00Z"
+            )
+            moved = await client.calls.reschedule(CALL_ID, "2026-12-03T16:30:00Z")
+            cancelled = await client.calls.cancel(CALL_ID)
+        assert scheduled.scheduled_at == SCHEDULED_AT
+        assert moved.scheduled_at == "2026-12-03T16:30:00.000Z"
+        assert cancelled.hangup_class == "schedule_cancelled"
 
 
 class TestCallsGet:
@@ -1450,3 +1826,67 @@ class TestCreateDocumentsErrorCodes:
         from sendly.resources.calls import CallsResource
 
         assert "agent_kind_unsupported" in (CallsResource.create.__doc__ or "")
+
+
+class TestCallsSummary:
+    NOTES = {
+        "object": "call_summary",
+        "callId": CALL_ID,
+        "status": "ready",
+        "summary": "The caller asked to move their cleaning to Friday.",
+        "callerIntent": "Reschedule a cleaning.",
+        "outcome": "Request taken.",
+        "nextSteps": ["Move the booking", "Text the caller"],
+        "sentiment": "positive",
+        "followUpAt": None,
+        "failureReason": None,
+        "completedAt": "2026-12-01T15:04:05.000Z",
+    }
+
+    def test_summary_reads_the_notes(self, api_key, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        httpx_mock.add_response(url=f"{BASE}/calls/{CALL_ID}/summary", method="GET", json=self.NOTES)
+
+        notes = client.calls.summary(CALL_ID)
+
+        assert notes.status == "ready"
+        assert notes.caller_intent == "Reschedule a cleaning."
+        assert notes.next_steps == ["Move the booking", "Text the caller"]
+        client.close()
+
+    def test_summary_requires_an_id(self, api_key):
+        client = Sendly(api_key)
+        with pytest.raises(ValidationError):
+            client.calls.summary("")
+        client.close()
+
+    def test_get_reads_summary_and_handover(self, api_key, mock_call, httpx_mock: HTTPXMock):
+        client = Sendly(api_key)
+        body = {
+            **mock_call,
+            "summary": self.NOTES,
+            "handover": {
+                "to": "+15555550142",
+                "status": "connected",
+                "reason": "Asked for a person",
+                "briefing": "Wants to reschedule",
+                "failureReason": None,
+                "acceptedBy": "keypad",
+                "startedAt": "2026-12-01T15:00:00.000Z",
+                "connectedAt": "2026-12-01T15:00:20.000Z",
+            },
+        }
+        httpx_mock.add_response(url=f"{BASE}/calls/{CALL_ID}", method="GET", json=body)
+
+        call = client.calls.get(CALL_ID)
+
+        assert call.summary is not None and call.summary.sentiment == "positive"
+        assert call.handover is not None and call.handover.accepted_by == "keypad"
+        client.close()
+
+    async def test_async_summary(self, api_key, httpx_mock: HTTPXMock):
+        client = AsyncSendly(api_key)
+        httpx_mock.add_response(url=f"{BASE}/calls/{CALL_ID}/summary", method="GET", json=self.NOTES)
+        notes = await client.calls.summary(CALL_ID)
+        assert notes.outcome == "Request taken."
+        await client.close()

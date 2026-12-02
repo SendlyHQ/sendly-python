@@ -3,6 +3,7 @@ from urllib.parse import quote
 
 from ..errors import NotFoundError, RateLimitError, SendlyError
 from ..types import (
+    AgentOnboarding,
     AnalyticsOverview,
     AutoTopUpSettings,
     OptOutSharingSettings,
@@ -32,6 +33,34 @@ from ..types import (
     WorkspaceWebhook,
 )
 from ..utils.http import AsyncHttpClient, HttpClient
+
+
+def _onboard_body(
+    external_id: str,
+    name: str,
+    business: Dict[str, Any],
+    toll_free_number: Optional[str],
+    invite: Optional[Dict[str, Any]],
+    api_key: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    if not external_id or not external_id.strip():
+        raise ValueError("external_id is required")
+    if not name or not name.strip():
+        raise ValueError("name is required")
+    body: Dict[str, Any] = {"externalId": external_id, "name": name, "business": business}
+    if toll_free_number is not None:
+        body["tollFreeNumber"] = toll_free_number
+    if invite is not None:
+        body["invite"] = invite
+    if api_key is not None:
+        body["apiKey"] = api_key
+    return body
+
+
+def _onboarding_path(onboarding_id: str) -> str:
+    if not onboarding_id:
+        raise ValueError("onboarding_id is required")
+    return f"/enterprise/agents/{quote(onboarding_id, safe='')}"
 
 
 def _workspace_detail(response: Dict[str, Any]) -> EnterpriseWorkspaceDetail:
@@ -696,6 +725,54 @@ class BillingSubResource:
         return BillingBreakdown(**response)
 
 
+class AgentsSubResource:
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    def onboard(
+        self,
+        *,
+        external_id: str,
+        name: str,
+        business: Dict[str, Any],
+        toll_free_number: Optional[str] = None,
+        invite: Optional[Dict[str, Any]] = None,
+        api_key: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> AgentOnboarding:
+        """Add an agent in one request: their workspace, a hosted opt-in page,
+        a toll-free number (bought, which costs money, unless the workspace
+        already has one), the toll-free verification, and optionally an
+        invitation and an API key. Runs in the background; read progress with
+        ``get``. The same ``external_id`` always returns the same onboarding,
+        and restarts it from the failed step when it failed.
+
+        Args:
+            external_id: Your id for the agent, 1-255 printable ASCII characters
+            name: The new workspace's name, such as the agent's name
+            business: The business details (businessName, website, address,
+                contact, brn, useCase, useCaseSummary, sampleMessages, ...) in
+                the API's camelCase
+            toll_free_number: A toll-free number already on the workspace's
+                verification. Left out, a toll-free number is bought
+            invite: {"email": ..., "role": "admin" | "member" | "viewer", "sendEmail": bool}
+            api_key: {"name": ..., "type": "test" | "live"}
+            idempotency_key: Optional key sent as the Idempotency-Key header
+        """
+        body = _onboard_body(external_id, name, business, toll_free_number, invite, api_key)
+        response = self._http.request(
+            "POST", "/enterprise/agents", body=body, idempotency_key=idempotency_key
+        )
+        return AgentOnboarding(**response)
+
+    def get(self, onboarding_id: str) -> AgentOnboarding:
+        """Read an onboarding: each step's status and, for a failed step, the
+        exact error. The first read after the api_key step completes carries
+        the key's secret in ``api_key.key``."""
+        response = self._http.request("GET", _onboarding_path(onboarding_id))
+        return AgentOnboarding(**response)
+
+
 class EnterpriseResource:
     def __init__(self, http: HttpClient):
         self._http = http
@@ -705,6 +782,7 @@ class EnterpriseResource:
         self.settings = SettingsSubResource(http)
         self.billing = BillingSubResource(http)
         self.credits = CreditsSubResource(http)
+        self.agents = AgentsSubResource(http)
 
     def get_account(
         self, *, limit: Optional[int] = None, offset: Optional[int] = None
@@ -1350,6 +1428,34 @@ class AsyncBillingSubResource:
         return BillingBreakdown(**response)
 
 
+class AsyncAgentsSubResource:
+    def __init__(self, http: AsyncHttpClient):
+        self._http = http
+
+    async def onboard(
+        self,
+        *,
+        external_id: str,
+        name: str,
+        business: Dict[str, Any],
+        toll_free_number: Optional[str] = None,
+        invite: Optional[Dict[str, Any]] = None,
+        api_key: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> AgentOnboarding:
+        """Add an agent in one request. See ``AgentsSubResource.onboard``."""
+        body = _onboard_body(external_id, name, business, toll_free_number, invite, api_key)
+        response = await self._http.request(
+            "POST", "/enterprise/agents", body=body, idempotency_key=idempotency_key
+        )
+        return AgentOnboarding(**response)
+
+    async def get(self, onboarding_id: str) -> AgentOnboarding:
+        """Read an onboarding. See ``AgentsSubResource.get``."""
+        response = await self._http.request("GET", _onboarding_path(onboarding_id))
+        return AgentOnboarding(**response)
+
+
 class AsyncEnterpriseResource:
     def __init__(self, http: AsyncHttpClient):
         self._http = http
@@ -1359,6 +1465,7 @@ class AsyncEnterpriseResource:
         self.settings = AsyncSettingsSubResource(http)
         self.billing = AsyncBillingSubResource(http)
         self.credits = AsyncCreditsSubResource(http)
+        self.agents = AsyncAgentsSubResource(http)
 
     async def get_account(
         self, *, limit: Optional[int] = None, offset: Optional[int] = None

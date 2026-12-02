@@ -29,6 +29,7 @@ from .resources.templates import AsyncTemplatesResource, TemplatesResource
 from .resources.tendlc import AsyncTenDlcResource, TenDlcResource
 from .resources.verify import AsyncVerifyResource, VerifyResource
 from .resources.voice import AsyncVoiceResource, VoiceResource
+from .resources.embed import AsyncEmbedResource, EmbedResource
 from .resources.webhooks import AsyncWebhooksResource, WebhooksResource
 from .resources.whatsapp import AsyncWhatsAppResource, WhatsAppResource
 from .types import RateLimitInfo, SendlyConfig
@@ -138,6 +139,7 @@ class Sendly:
         self.short_codes = ShortCodesResource(self._http)
         self.calls = CallsResource(self._http)
         self.voice = VoiceResource(self._http)
+        self.embed = EmbedResource(self._http)
 
     def __enter__(self) -> "Sendly":
         return self
@@ -284,6 +286,7 @@ class AsyncSendly:
         self.short_codes = AsyncShortCodesResource(self._http)
         self.calls = AsyncCallsResource(self._http)
         self.voice = AsyncVoiceResource(self._http)
+        self.embed = AsyncEmbedResource(self._http)
 
     async def __aenter__(self) -> "AsyncSendly":
         return self

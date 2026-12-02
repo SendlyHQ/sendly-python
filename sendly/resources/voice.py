@@ -7,7 +7,8 @@ dashboard, or one of your AI agents), register the emergency address a number
 needs before it can place calls, and create, edit and remove the AI agents
 that talk to callers.
 
-    client.voice.numbers   list, get, update, register_emergency_address
+    client.voice.numbers   list, get, update, register_emergency_address,
+                           get_forwarding, set_forwarding, delete_forwarding
     client.voice.agents    list, create, get, update, test, delete
     client.voice.voices    list
 
@@ -34,6 +35,8 @@ from ..types import (
     VoiceAgent,
     VoiceAgentConnectionInput,
     VoiceAgentCustomLlmConnectionInput,
+    VoiceAgentHandover,
+    VoiceCallSummarySettings,
     VoiceAgentListResponse,
     VoiceAgentSipConnectionInput,
     VoiceAgentTest,
@@ -42,6 +45,7 @@ from ..types import (
     RemovedVoiceDoNotCallEntry,
     VoiceDoNotCallEntry,
     VoiceDoNotCallListResponse,
+    VoiceForwarding,
     VoiceListResponse,
     VoiceNumber,
     VoiceNumberListResponse,
@@ -50,6 +54,7 @@ from ..utils.http import AsyncHttpClient, HttpClient
 from .calls import EnumLike, _parse, _require, _value
 
 VoiceAgentToolsLike = Union[VoiceAgentTools, Dict[str, Any]]
+VoiceAgentHandoverLike = Union[VoiceAgentHandover, Dict[str, Any]]
 
 
 class VoiceNumbersResource:
@@ -215,6 +220,96 @@ class VoiceNumbersResource:
         )
         return _parse(VoiceNumber, data)
 
+    def get_forwarding(self, number: str) -> VoiceForwarding:
+        """Fetch where a number forwards its calls. Requires the
+        ``calls:read`` scope and call forwarding switched on for the workspace.
+
+        Args:
+            number: The number's id or its E.164 phone number.
+
+        Raises:
+            ValidationError: ``number`` is empty.
+            SendlyError: With ``code`` ``forwarding_not_enabled``,
+                ``number_not_found`` or ``forwarding_not_found``.
+
+        Example:
+            >>> fwd = client.voice.numbers.get_forwarding('+15555550188')
+            >>> fwd.forward_to
+        """
+        _require(number, "number")
+        data = self._http.request(method="GET", path=_number_path(number, "/forwarding"))
+        return _parse(VoiceForwarding, data)
+
+    def set_forwarding(
+        self,
+        number: str,
+        *,
+        forward_to: str,
+        ring_timeout_secs: Optional[int] = None,
+        caller_id: Optional[str] = None,
+        voicemail: Optional[Dict[str, Any]] = None,
+        missed_call_text: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> VoiceForwarding:
+        """Forward a number's calls to another phone, with voicemail and a
+        missed-call text for callers nobody answers. Saving turns forwarding
+        on. Requires the ``calls:write`` scope and a live API key.
+
+        Args:
+            number: The number's id or its E.164 phone number.
+            forward_to: The US or Canadian phone to ring, in E.164.
+            ring_timeout_secs: 10 to 60, default 25. Keep it shorter than the
+                time the phone takes to send calls to its own voicemail.
+            caller_id: ``caller`` (default) shows the caller's number where
+                the carrier network allows it; ``number`` shows yours.
+            voicemail: ``{"enabled": bool, "greeting": str | None}``. On by
+                default.
+            missed_call_text: ``{"enabled": bool, "body": str | None}``. Off
+                by default. Sent from the number only when it may send SMS and
+                the caller has not opted out; normal SMS credits apply.
+            idempotency_key: Optional key sent as the Idempotency-Key header.
+
+        Raises:
+            ValidationError: ``number`` or ``forward_to`` is empty.
+            SendlyError: With ``code`` ``invalid_request``,
+                ``invalid_forward_to``, ``forwarding_not_enabled`` or
+                ``number_not_found``.
+
+        Example:
+            >>> client.voice.numbers.set_forwarding(
+            ...     '+15555550188',
+            ...     forward_to='+15555550199',
+            ...     missed_call_text={'enabled': True},
+            ... )
+        """
+        _require(number, "number")
+        _require(forward_to, "forward_to")
+        data = self._http.request(
+            method="PUT",
+            path=_number_path(number, "/forwarding"),
+            body=_forwarding_body(forward_to, ring_timeout_secs, caller_id, voicemail, missed_call_text),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceForwarding, data)
+
+    def delete_forwarding(self, number: str, *, idempotency_key: Optional[str] = None) -> VoiceNumber:
+        """Stop forwarding a number's calls and remove its settings. A number
+        that was forwarding goes back to ringing the dashboard. Requires the
+        ``calls:write`` scope and a live API key.
+
+        Raises:
+            ValidationError: ``number`` is empty.
+            SendlyError: With ``code`` ``forwarding_not_found``,
+                ``forwarding_not_enabled`` or ``number_not_found``.
+        """
+        _require(number, "number")
+        data = self._http.request(
+            method="DELETE",
+            path=_number_path(number, "/forwarding"),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceNumber, data)
+
 
 class VoiceAgentsResource:
     """AI agents that answer and place phone calls (sync)
@@ -253,6 +348,7 @@ class VoiceAgentsResource:
         tools: Optional[VoiceAgentToolsLike] = None,
         kind: Optional[EnumLike] = None,
         connection: Optional[VoiceAgentConnectionInput] = None,
+        handover: Optional[VoiceAgentHandoverLike] = None,
         idempotency_key: Optional[str] = None,
     ) -> VoiceAgent:
         """Create an AI agent. Requires the ``calls:write`` scope and a live
@@ -286,6 +382,13 @@ class VoiceAgentsResource:
             greeting: Up to 500 characters, said when the call connects.
             instructions: Up to 4000 characters on what the business does and
                 how the agent should handle callers.
+            handover: Preview. A :class:`~sendly.types.VoiceAgentHandover`
+                or a dict with ``enabled``, ``number`` (E.164, US or Canada)
+                and ``when_to_hand_over``. The agent puts the caller on hold,
+                rings the number, briefs the person and connects them once
+                they press 1 or say yes; otherwise it offers a call back or a
+                text. Pass ``enabled=False`` to switch it off. Raises
+                ``handover_not_enabled`` (HTTP 403) until the preview is on.
             tools: A :class:`~sendly.types.VoiceAgentTools` or a dict.
                 ``send_sms`` (default True) lets the agent text the other
                 party. ``transfer_to`` is the number the agent transfers a
@@ -328,6 +431,7 @@ class VoiceAgentsResource:
         body = _agent_body(
             name, enabled, voice, language, greeting, instructions, tools, kind, connection
         )
+        _put_handover(body, handover)
         data = self._http.request(
             method="POST", path="/voice/agents", body=body, idempotency_key=idempotency_key
         )
@@ -361,6 +465,7 @@ class VoiceAgentsResource:
         kind: Optional[EnumLike] = None,
         connection: Optional[VoiceAgentConnectionInput] = None,
         rotate_signing_secret: Optional[bool] = None,
+        handover: Optional[VoiceAgentHandoverLike] = None,
         idempotency_key: Optional[str] = None,
     ) -> VoiceAgent:
         """Edit an agent. Requires the ``calls:write`` scope and a live API
@@ -414,6 +519,7 @@ class VoiceAgentsResource:
             connection,
             rotate_signing_secret,
         )
+        _put_handover(body, handover)
         data = self._http.request(
             method="PATCH", path=_agent_path(id), body=body, idempotency_key=idempotency_key
         )
@@ -609,6 +715,44 @@ class VoiceDoNotCallResource:
         return _parse(RemovedVoiceDoNotCallEntry, data)
 
 
+class VoiceCallSummariesResource:
+    """Whether AI notes are written after each answered call (preview)"""
+
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    def get(self) -> VoiceCallSummarySettings:
+        """Read the setting. Requires the ``calls:read`` scope.
+
+        Raises:
+            SendlyError: ``call_summaries_not_enabled`` (HTTP 404) until the
+                preview is on for the workspace.
+
+        Example:
+            >>> client.voice.call_summaries.get().enabled
+        """
+        data = self._http.request(method="GET", path="/voice/call-summaries")
+        return _parse(VoiceCallSummarySettings, data)
+
+    def update(
+        self, *, enabled: bool, idempotency_key: Optional[str] = None
+    ) -> VoiceCallSummarySettings:
+        """Switch AI notes after each answered call on or off. Writing them
+        costs nothing. Requires the ``calls:write`` scope, a live key and a
+        role that can change settings.
+
+        Example:
+            >>> client.voice.call_summaries.update(enabled=True)
+        """
+        data = self._http.request(
+            method="PATCH",
+            path="/voice/call-summaries",
+            body=_summaries_body(enabled),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceCallSummarySettings, data)
+
+
 class VoiceResource:
     """Voice configuration API resource (sync)
 
@@ -628,6 +772,7 @@ class VoiceResource:
         self.agents = VoiceAgentsResource(http)
         self.voices = VoicesResource(http)
         self.do_not_call = VoiceDoNotCallResource(http)
+        self.call_summaries = VoiceCallSummariesResource(http)
 
 
 class AsyncVoiceNumbersResource:
@@ -692,6 +837,49 @@ class AsyncVoiceNumbersResource:
         )
         return _parse(VoiceNumber, data)
 
+    async def get_forwarding(self, number: str) -> VoiceForwarding:
+        """Fetch where a number forwards its calls.
+        See :meth:`VoiceNumbersResource.get_forwarding`."""
+        _require(number, "number")
+        data = await self._http.request(method="GET", path=_number_path(number, "/forwarding"))
+        return _parse(VoiceForwarding, data)
+
+    async def set_forwarding(
+        self,
+        number: str,
+        *,
+        forward_to: str,
+        ring_timeout_secs: Optional[int] = None,
+        caller_id: Optional[str] = None,
+        voicemail: Optional[Dict[str, Any]] = None,
+        missed_call_text: Optional[Dict[str, Any]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> VoiceForwarding:
+        """Forward a number's calls to another phone.
+        See :meth:`VoiceNumbersResource.set_forwarding`."""
+        _require(number, "number")
+        _require(forward_to, "forward_to")
+        data = await self._http.request(
+            method="PUT",
+            path=_number_path(number, "/forwarding"),
+            body=_forwarding_body(forward_to, ring_timeout_secs, caller_id, voicemail, missed_call_text),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceForwarding, data)
+
+    async def delete_forwarding(
+        self, number: str, *, idempotency_key: Optional[str] = None
+    ) -> VoiceNumber:
+        """Stop forwarding a number's calls.
+        See :meth:`VoiceNumbersResource.delete_forwarding`."""
+        _require(number, "number")
+        data = await self._http.request(
+            method="DELETE",
+            path=_number_path(number, "/forwarding"),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceNumber, data)
+
 
 class AsyncVoiceAgentsResource:
     """AI agents that answer and place phone calls (async)"""
@@ -716,6 +904,7 @@ class AsyncVoiceAgentsResource:
         tools: Optional[VoiceAgentToolsLike] = None,
         kind: Optional[EnumLike] = None,
         connection: Optional[VoiceAgentConnectionInput] = None,
+        handover: Optional[VoiceAgentHandoverLike] = None,
         idempotency_key: Optional[str] = None,
     ) -> VoiceAgent:
         """Create an AI agent. See :meth:`VoiceAgentsResource.create`."""
@@ -723,6 +912,7 @@ class AsyncVoiceAgentsResource:
         body = _agent_body(
             name, enabled, voice, language, greeting, instructions, tools, kind, connection
         )
+        _put_handover(body, handover)
         data = await self._http.request(
             method="POST", path="/voice/agents", body=body, idempotency_key=idempotency_key
         )
@@ -748,6 +938,7 @@ class AsyncVoiceAgentsResource:
         kind: Optional[EnumLike] = None,
         connection: Optional[VoiceAgentConnectionInput] = None,
         rotate_signing_secret: Optional[bool] = None,
+        handover: Optional[VoiceAgentHandoverLike] = None,
         idempotency_key: Optional[str] = None,
     ) -> VoiceAgent:
         """Edit an agent. See :meth:`VoiceAgentsResource.update`."""
@@ -764,6 +955,7 @@ class AsyncVoiceAgentsResource:
             connection,
             rotate_signing_secret,
         )
+        _put_handover(body, handover)
         data = await self._http.request(
             method="PATCH", path=_agent_path(id), body=body, idempotency_key=idempotency_key
         )
@@ -852,6 +1044,30 @@ class AsyncVoiceDoNotCallResource:
         return _parse(RemovedVoiceDoNotCallEntry, data)
 
 
+class AsyncVoiceCallSummariesResource:
+    """Call summaries setting (async). See :class:`VoiceCallSummariesResource`."""
+
+    def __init__(self, http: AsyncHttpClient):
+        self._http = http
+
+    async def get(self) -> VoiceCallSummarySettings:
+        """Read the setting. See :meth:`VoiceCallSummariesResource.get`."""
+        data = await self._http.request(method="GET", path="/voice/call-summaries")
+        return _parse(VoiceCallSummarySettings, data)
+
+    async def update(
+        self, *, enabled: bool, idempotency_key: Optional[str] = None
+    ) -> VoiceCallSummarySettings:
+        """Switch notes on or off. See :meth:`VoiceCallSummariesResource.update`."""
+        data = await self._http.request(
+            method="PATCH",
+            path="/voice/call-summaries",
+            body=_summaries_body(enabled),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(VoiceCallSummarySettings, data)
+
+
 class AsyncVoiceResource:
     """Voice configuration API resource (async)"""
 
@@ -861,10 +1077,50 @@ class AsyncVoiceResource:
         self.agents = AsyncVoiceAgentsResource(http)
         self.voices = AsyncVoicesResource(http)
         self.do_not_call = AsyncVoiceDoNotCallResource(http)
+        self.call_summaries = AsyncVoiceCallSummariesResource(http)
+
+
+def _summaries_body(enabled: bool) -> Dict[str, Any]:
+    if not isinstance(enabled, bool):
+        raise ValidationError("enabled must be True or False")
+    return {"enabled": enabled}
+
+
+def _put_handover(body: Dict[str, Any], handover: Optional[VoiceAgentHandoverLike]) -> None:
+    if handover is None:
+        return
+    if isinstance(handover, VoiceAgentHandover):
+        body["handover"] = handover.model_dump(by_alias=True)
+        return
+    if not isinstance(handover, dict):
+        raise ValidationError("handover must be a VoiceAgentHandover or a dict")
+    out: Dict[str, Any] = {}
+    for key, value in handover.items():
+        out["whenToHandOver" if key == "when_to_hand_over" else key] = value
+    body["handover"] = out
 
 
 def _number_path(number: str, suffix: str = "") -> str:
     return f"/voice/numbers/{quote(number, safe='')}{suffix}"
+
+
+def _forwarding_body(
+    forward_to: str,
+    ring_timeout_secs: Optional[int],
+    caller_id: Optional[str],
+    voicemail: Optional[Dict[str, Any]],
+    missed_call_text: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"forwardTo": forward_to}
+    if ring_timeout_secs is not None:
+        body["ringTimeoutSecs"] = ring_timeout_secs
+    if caller_id is not None:
+        body["callerId"] = _value(caller_id)
+    if voicemail is not None:
+        body["voicemail"] = dict(voicemail)
+    if missed_call_text is not None:
+        body["missedCallText"] = dict(missed_call_text)
+    return body
 
 
 def _agent_path(id: str) -> str:

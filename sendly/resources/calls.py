@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from ..errors import SendlyError, ValidationError
-from ..types import Call, CallConsent, CallListResponse, CallRecording
+from ..types import Call, CallConsent, CallListResponse, CallRecording, CallSummary, HumanCall
 from ..utils.http import AsyncHttpClient, HttpClient
 
 _M = TypeVar("_M", bound=BaseModel)
@@ -222,6 +222,223 @@ class CallsResource:
         )
         return _parse(CallListResponse, data)
 
+    def click_to_call(
+        self,
+        to: str,
+        connect: Dict[str, Any],
+        *,
+        from_: Optional[str] = None,
+        record: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        consent: Optional[CallConsentLike] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> HumanCall:
+        """Place a call that a person takes instead of an AI agent. Requires the
+        ``calls:write`` scope, a live API key, and click-to-call switched on
+        for the workspace (``human_calls_not_enabled`` otherwise).
+
+        The same calling hours (8am to 9pm at the recipient's local time),
+        do-not-call list, lines and daily minutes apply as for any call, and it
+        is charged at the phone call rate.
+        Ringing your phone first uses two lines, so that call costs twice
+        the rate from the moment the lead answers, and counts as two lines
+        and twice its minutes toward the daily limit.
+        ``consent`` is optional.
+
+        Args:
+            to: Number to call, in E.164 format (US or Canada).
+            connect: ``{'type': 'browser'}`` to join from your own web app with
+                the token in ``join``, or ``{'type': 'phone', 'number': '+1...'}``
+                to have Sendly ring that phone first and dial ``to`` once it
+                picks up. An optional ``name`` (up to 100 characters) is shown
+                as the caller's name.
+            from_: Local voice-enabled workspace number to call from.
+            record: Record this call, or not. Defaults to the workspace setting.
+                Nothing announces the recording, so tell the other person.
+            max_duration_secs: Longest the call may run once answered, 60-3600.
+            consent: Optional consent attestation, stored with the call.
+            metadata: Up to 20 string values echoed on every read and webhook.
+            idempotency_key: Optional key sent as the Idempotency-Key header;
+                generated automatically when omitted.
+
+        Raises:
+            ValidationError: ``to`` is empty or ``connect`` is malformed, or the
+                API answered ``invalid_request``.
+            SendlyError: With ``code`` ``human_calls_not_enabled`` (HTTP 404),
+                ``do_not_call`` (HTTP 409), ``outside_calling_hours``
+                (HTTP 422), ``lines_busy`` (HTTP 409) or ``daily_call_limit``
+                (HTTP 429).
+
+        Example:
+            >>> call = client.calls.click_to_call(
+            ...     '+15555550123', {'type': 'browser', 'name': 'Dana'}
+            ... )
+            >>> print(call.join.url, call.join.expires_at)
+        """
+        data = self._http.request(
+            method="POST",
+            path="/calls",
+            body=_click_to_call_body(to, connect, from_, record, max_duration_secs, consent, metadata),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(HumanCall, data)
+
+    def join_token(self, id: str) -> HumanCall:
+        """Get a new join token for a call placed with connect type browser,
+        for a browser that didn't join before its token expired. Once a browser has joined, leaving ends the call. Each token lets
+        one browser join this call only and stops working after ten minutes.
+        Requires the ``calls:write`` scope and a live API key.
+
+        Raises:
+            SendlyError: With ``code`` ``call_not_found`` (HTTP 404),
+                ``call_not_joinable`` (HTTP 409) or ``call_ended`` (HTTP 409).
+        """
+        _require(id, "id")
+        data = self._http.request(
+            method="POST", path=f"/calls/{quote(id, safe='')}/token", body={}
+        )
+        return _parse(HumanCall, data)
+
+    def schedule(
+        self,
+        to: str,
+        connect: Dict[str, Any],
+        scheduled_at: str,
+        *,
+        remind_by_sms: Optional[bool] = None,
+        from_: Optional[str] = None,
+        record: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        consent: Optional[CallConsentLike] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> HumanCall:
+        """Schedule a call that rings your phone first, then dials ``to`` once
+        you pick up, at ``scheduled_at``. Requires the ``calls:write`` scope, a
+        live API key, and click-to-call switched on for the workspace.
+
+        The call is returned with ``status`` ``scheduled`` and nothing is
+        dialled until then. At that time every check runs again (calling
+        hours, do-not-call list, credits, lines and daily minutes); one that
+        fails ends the call ``failed`` or ``cancelled`` with a ``hangup_class``
+        naming it, and it is not retried. Like any call that rings your phone
+        first, it uses two lines and costs twice the phone call rate from the
+        moment ``to`` answers.
+
+        Args:
+            to: Number to call, in E.164 format (US or Canada).
+            connect: ``{'type': 'phone', 'number': '+1...'}``: your own phone,
+                rung first. An optional ``name`` (up to 100 characters) is
+                shown as the caller's name.
+            scheduled_at: When to ring your phone (ISO 8601 with a time zone),
+                2 minutes to 30 days ahead. Both numbers must be inside calling
+                hours then.
+            remind_by_sms: Text your phone a reminder from the ``from`` number
+                when it doesn't pick up at the scheduled time. Sent only when
+                that number can text yours, and charged like any SMS.
+            from_: Local voice-enabled workspace number to call from.
+            record: Record this call, or not. Defaults to the workspace setting.
+            max_duration_secs: Longest the call may run once answered, 60-3600.
+            consent: Optional consent attestation, stored with the call.
+            metadata: Up to 20 string values echoed on every read and webhook.
+            idempotency_key: Optional key sent as the Idempotency-Key header;
+                generated automatically when omitted.
+
+        Raises:
+            ValidationError: ``to`` or ``scheduled_at`` is empty, ``connect`` is
+                not a phone, or the API answered ``invalid_request`` (for
+                example ``scheduled_at`` is not 2 minutes to 30 days ahead).
+            SendlyError: With ``code`` ``human_calls_not_enabled`` (HTTP 404),
+                ``outside_calling_hours`` (HTTP 422) or ``voice_unavailable``
+                (HTTP 503).
+
+        Example:
+            >>> call = client.calls.schedule(
+            ...     '+15555550123',
+            ...     {'type': 'phone', 'number': '+15555550142'},
+            ...     '2026-12-02T15:00:00Z',
+            ...     remind_by_sms=True,
+            ... )
+            >>> print(call.status, call.scheduled_at)
+        """
+        data = self._http.request(
+            method="POST",
+            path="/calls",
+            body=_schedule_body(
+                to,
+                connect,
+                scheduled_at,
+                remind_by_sms,
+                from_,
+                record,
+                max_duration_secs,
+                consent,
+                metadata,
+            ),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(HumanCall, data)
+
+    def cancel(self, id: str, *, idempotency_key: Optional[str] = None) -> Call:
+        """Cancel a scheduled call before it rings. It becomes ``cancelled``
+        with ``hangup_class`` ``schedule_cancelled``; cancelling it again
+        returns it as it is. Requires the ``calls:write`` scope and a live
+        API key.
+
+        Args:
+            id: Call identifier.
+            idempotency_key: Optional key sent as the Idempotency-Key header;
+                generated automatically when omitted.
+
+        Raises:
+            SendlyError: With ``code`` ``call_not_found`` (HTTP 404) or
+                ``call_not_scheduled`` (HTTP 409, the call has already rung or
+                ended).
+        """
+        _require(id, "id")
+        data = self._http.request(
+            method="POST",
+            path=f"/calls/{quote(id, safe='')}/cancel",
+            body={},
+            idempotency_key=idempotency_key,
+        )
+        return _parse(Call, data)
+
+    def reschedule(
+        self, id: str, scheduled_at: str, *, idempotency_key: Optional[str] = None
+    ) -> Call:
+        """Move a scheduled call to a new time, while it is still
+        ``scheduled``. Requires the ``calls:write`` scope and a live API key.
+
+        Args:
+            id: Call identifier.
+            scheduled_at: The new time (ISO 8601 with a time zone), 2 minutes
+                to 30 days ahead.
+            idempotency_key: Optional key sent as the Idempotency-Key header;
+                generated automatically when omitted.
+
+        Raises:
+            ValidationError: ``id`` or ``scheduled_at`` is empty, or the API
+                answered ``invalid_request``.
+            SendlyError: With ``code`` ``call_not_found`` (HTTP 404),
+                ``call_not_scheduled`` (HTTP 409), ``outside_calling_hours``
+                (HTTP 422) or ``voice_unavailable`` (HTTP 503).
+
+        Example:
+            >>> call = client.calls.reschedule(call.id, '2026-12-03T16:30:00Z')
+            >>> print(call.scheduled_at)
+        """
+        _require(id, "id")
+        _require(scheduled_at, "scheduled_at")
+        data = self._http.request(
+            method="PATCH",
+            path=f"/calls/{quote(id, safe='')}",
+            body={"scheduledAt": scheduled_at},
+            idempotency_key=idempotency_key,
+        )
+        return _parse(Call, data)
+
     def get(self, id: str) -> Call:
         """Fetch one call. Requires the ``calls:read`` scope.
 
@@ -337,6 +554,32 @@ class CallsResource:
         data = self._http.request(method="GET", path=f"/calls/{quote(id, safe='')}/recording")
         return _parse(CallRecording, data)
 
+    def summary(self, id: str) -> CallSummary:
+        """Fetch a call's AI notes (preview). Requires the ``calls:read``
+        scope.
+
+        Notes are written shortly after an answered agent call ends, once
+        call summaries are switched on (``client.voice.call_summaries``).
+        ``status`` is ``none``, ``pending``, ``ready``, ``failed`` or
+        ``skipped``; the text fields are set only when ``ready``. The
+        ``call.summarized`` webhook fires when they are ready.
+
+        Args:
+            id: Call identifier.
+
+        Raises:
+            SendlyError: ``call_not_found`` or ``call_summaries_not_enabled``
+                (HTTP 404).
+
+        Example:
+            >>> notes = client.calls.summary(call.id)
+            >>> if notes.status == 'ready':
+            ...     print(notes.summary, notes.next_steps)
+        """
+        _require(id, "id")
+        data = self._http.request(method="GET", path=f"/calls/{quote(id, safe='')}/summary")
+        return _parse(CallSummary, data)
+
 
 class AsyncCallsResource:
     """Voice calls API resource (async)"""
@@ -400,6 +643,93 @@ class AsyncCallsResource:
         )
         return _parse(CallListResponse, data)
 
+    async def click_to_call(
+        self,
+        to: str,
+        connect: Dict[str, Any],
+        *,
+        from_: Optional[str] = None,
+        record: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        consent: Optional[CallConsentLike] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> HumanCall:
+        """Place a call that a person takes. See :meth:`CallsResource.click_to_call`."""
+        data = await self._http.request(
+            method="POST",
+            path="/calls",
+            body=_click_to_call_body(to, connect, from_, record, max_duration_secs, consent, metadata),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(HumanCall, data)
+
+    async def join_token(self, id: str) -> HumanCall:
+        """Get a new join token. See :meth:`CallsResource.join_token`."""
+        _require(id, "id")
+        data = await self._http.request(
+            method="POST", path=f"/calls/{quote(id, safe='')}/token", body={}
+        )
+        return _parse(HumanCall, data)
+
+    async def schedule(
+        self,
+        to: str,
+        connect: Dict[str, Any],
+        scheduled_at: str,
+        *,
+        remind_by_sms: Optional[bool] = None,
+        from_: Optional[str] = None,
+        record: Optional[bool] = None,
+        max_duration_secs: Optional[int] = None,
+        consent: Optional[CallConsentLike] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> HumanCall:
+        """Schedule a call that rings your phone first. See :meth:`CallsResource.schedule`."""
+        data = await self._http.request(
+            method="POST",
+            path="/calls",
+            body=_schedule_body(
+                to,
+                connect,
+                scheduled_at,
+                remind_by_sms,
+                from_,
+                record,
+                max_duration_secs,
+                consent,
+                metadata,
+            ),
+            idempotency_key=idempotency_key,
+        )
+        return _parse(HumanCall, data)
+
+    async def cancel(self, id: str, *, idempotency_key: Optional[str] = None) -> Call:
+        """Cancel a scheduled call. See :meth:`CallsResource.cancel`."""
+        _require(id, "id")
+        data = await self._http.request(
+            method="POST",
+            path=f"/calls/{quote(id, safe='')}/cancel",
+            body={},
+            idempotency_key=idempotency_key,
+        )
+        return _parse(Call, data)
+
+    async def reschedule(
+        self, id: str, scheduled_at: str, *, idempotency_key: Optional[str] = None
+    ) -> Call:
+        """Move a scheduled call to a new time. See :meth:`CallsResource.reschedule`."""
+        _require(id, "id")
+        _require(scheduled_at, "scheduled_at")
+        data = await self._http.request(
+            method="PATCH",
+            path=f"/calls/{quote(id, safe='')}",
+            body={"scheduledAt": scheduled_at},
+            idempotency_key=idempotency_key,
+        )
+        return _parse(Call, data)
+
     async def get(self, id: str) -> Call:
         """Fetch one call. See :meth:`CallsResource.get`."""
         _require(id, "id")
@@ -443,6 +773,14 @@ class AsyncCallsResource:
             method="GET", path=f"/calls/{quote(id, safe='')}/recording"
         )
         return _parse(CallRecording, data)
+
+    async def summary(self, id: str) -> CallSummary:
+        """Fetch a call's AI notes. See :meth:`CallsResource.summary`."""
+        _require(id, "id")
+        data = await self._http.request(
+            method="GET", path=f"/calls/{quote(id, safe='')}/summary"
+        )
+        return _parse(CallSummary, data)
 
 
 def _require(value: Any, name: str) -> None:
@@ -506,6 +844,67 @@ def _create_body(
         body["maxDurationSecs"] = max_duration_secs
     if silence_timeout_secs is not None:
         body["silenceTimeoutSecs"] = silence_timeout_secs
+    return body
+
+
+def _connect_body(connect: Any) -> Dict[str, Any]:
+    if not isinstance(connect, dict) or connect.get("type") not in ("browser", "phone"):
+        raise ValidationError("connect must be {'type': 'browser'} or {'type': 'phone', 'number': ...}")
+    out: Dict[str, Any] = {"type": connect["type"]}
+    if connect["type"] == "phone":
+        number = connect.get("number")
+        if not isinstance(number, str) or not number.strip():
+            raise ValidationError("connect.number is required for a phone connect")
+        out["number"] = number
+    if connect.get("name") is not None:
+        out["name"] = connect["name"]
+    return out
+
+
+def _click_to_call_body(
+    to: str,
+    connect: Any,
+    from_: Optional[str],
+    record: Optional[bool],
+    max_duration_secs: Optional[int],
+    consent: Any,
+    metadata: Optional[Dict[str, str]],
+) -> Dict[str, Any]:
+    _require(to, "to")
+    body: Dict[str, Any] = {"to": to, "connect": _connect_body(connect)}
+    if from_ is not None:
+        body["from"] = from_
+    if record is not None:
+        body["record"] = record
+    if max_duration_secs is not None:
+        body["maxDurationSecs"] = max_duration_secs
+    if consent is not None:
+        body["consent"] = _consent_body(consent)
+    if metadata is not None:
+        if not isinstance(metadata, dict):
+            raise ValidationError("'metadata' must be a dict of string keys to string values")
+        body["metadata"] = metadata
+    return body
+
+
+def _schedule_body(
+    to: str,
+    connect: Any,
+    scheduled_at: str,
+    remind_by_sms: Optional[bool],
+    from_: Optional[str],
+    record: Optional[bool],
+    max_duration_secs: Optional[int],
+    consent: Any,
+    metadata: Optional[Dict[str, str]],
+) -> Dict[str, Any]:
+    if not isinstance(connect, dict) or connect.get("type") != "phone":
+        raise ValidationError("connect must be {'type': 'phone', 'number': ...} for a scheduled call")
+    _require(scheduled_at, "scheduled_at")
+    body = _click_to_call_body(to, connect, from_, record, max_duration_secs, consent, metadata)
+    body["scheduledAt"] = scheduled_at
+    if remind_by_sms is not None:
+        body["remindBySms"] = remind_by_sms
     return body
 
 
