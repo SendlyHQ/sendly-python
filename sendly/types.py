@@ -945,6 +945,7 @@ class WebhookEventType(str, Enum):
     NUMBER_FAILED = "number.failed"
     NUMBER_REQUIREMENTS_REQUIRED = "number.requirements_required"
     NUMBER_RELEASED = "number.released"
+    NUMBER_HEALTH_CHANGED = "number.health_changed"
     WHATSAPP_ACCOUNT_CONNECTED = "whatsapp_account.connected"
     WHATSAPP_ACCOUNT_FAILED = "whatsapp_account.failed"
     WHATSAPP_TEMPLATE_APPROVED = "whatsapp_template.approved"
@@ -4461,6 +4462,7 @@ class CallForwarding(BaseModel):
     missed_call_text: Optional[CallForwardingMissedCallText] = Field(
         default=None, alias="missedCallText"
     )
+    sip_code: Optional[int] = Field(default=None, alias="sipCode")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -4644,6 +4646,23 @@ class Call(BaseModel):
         description=(
             "Why the call ended, for example normal, max_duration, silence_timeout, "
             "agent_error or schedule_cancelled; None while live"
+        ),
+    )
+    end_reason: Optional[str] = Field(
+        default=None,
+        alias="endReason",
+        description=(
+            "How the call ended on the phone network: completed, busy, declined, "
+            "no_answer, unavailable, invalid_number, blocked, rejected, network_error, "
+            "cancelled, not_placed or ended; None while live"
+        ),
+    )
+    sip_code: Optional[int] = Field(
+        default=None,
+        alias="sipCode",
+        description=(
+            "Final response code from the phone network when an outgoing call was not "
+            "answered, such as 486, 480 or 608; None while live, once answered, or when none was received"
         ),
     )
     agent_kind: Optional[str] = Field(

@@ -90,6 +90,26 @@ def mock_completed_call(mock_call):
     }
 
 
+class TestCallEndReason:
+    def test_parses_end_reason_and_sip_code(self, mock_call):
+        call = Call(
+            **{
+                **mock_call,
+                "status": "failed",
+                "hangupClass": "destination_rejected",
+                "endReason": "blocked",
+                "sipCode": 608,
+            }
+        )
+        assert call.end_reason == "blocked"
+        assert call.sip_code == 608
+
+    def test_number_health_changed_event_type(self):
+        from sendly.types import WebhookEventType
+
+        assert WebhookEventType.NUMBER_HEALTH_CHANGED == "number.health_changed"
+
+
 class TestCallsCreate:
     def test_create(self, live_api_key, mock_call, httpx_mock: HTTPXMock):
         client = Sendly(live_api_key)
@@ -127,6 +147,8 @@ class TestCallsCreate:
         assert result.credits_charged == 0
         assert result.billing == CallBilling.METERED
         assert result.hangup_class is None
+        assert result.end_reason is None
+        assert result.sip_code is None
         assert result.recording_status is None
         assert result.metadata == {"crmId": "lead_8812"}
         assert result.transcript is None

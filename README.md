@@ -1949,6 +1949,7 @@ print(call.id, call.status)  # ... 'ringing'
 # Follow it: status moves ringing -> active -> completed (or no_answer, busy, ...)
 call = client.calls.get(call.id)
 print(call.status, call.duration_secs, call.credits_charged, call.hangup_class)
+print(call.end_reason, call.sip_code)  # how it ended on the phone network, e.g. 'busy' 486 or 'blocked' 608
 for line in call.transcript or []:   # agent calls only; None on other calls
     print(f'[{line.at_ms} ms] {line.speaker}: {line.text}')
 
