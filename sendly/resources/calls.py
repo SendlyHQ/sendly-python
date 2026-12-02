@@ -137,7 +137,12 @@ class CallsResource:
                 ``client.voice.numbers.register_emergency_address``),
                 ``lines_busy`` (retry shortly; the body's ``limit`` is
                 ``workspace``, ``enterprise`` or ``platform``),
-                ``daily_call_limit``,
+                ``daily_call_limit`` (the body's ``limit`` is ``workspace``,
+                ``platform`` or ``from_number``; for ``from_number``,
+                ``retryAt`` is the next midnight UTC),
+                ``rate_limit_exceeded`` (HTTP 429 from the workspace's calling
+                guardrails, with ``limit`` ``calls_per_second`` or
+                ``concurrent_dials`` and ``retryAfter`` in seconds),
                 ``agent_kind_unsupported`` (HTTP 409: the agent's ``kind`` is
                 ``sip`` or ``websocket``, which answer incoming calls only;
                 ``custom_llm`` agents can place calls),
@@ -267,8 +272,11 @@ class CallsResource:
                 API answered ``invalid_request``.
             SendlyError: With ``code`` ``human_calls_not_enabled`` (HTTP 404),
                 ``do_not_call`` (HTTP 409), ``outside_calling_hours``
-                (HTTP 422), ``lines_busy`` (HTTP 409) or ``daily_call_limit``
-                (HTTP 429).
+                (HTTP 422, including the recipient state's stricter hours
+                when calling guardrails are on), ``lines_busy`` (HTTP 409),
+                ``daily_call_limit`` (HTTP 429) or ``rate_limit_exceeded``
+                (HTTP 429, ``limit`` ``calls_per_second`` or
+                ``concurrent_dials``).
 
         Example:
             >>> call = client.calls.click_to_call(
