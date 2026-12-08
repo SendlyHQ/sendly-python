@@ -961,6 +961,11 @@ class WebhookEventType(str, Enum):
     CALL_VOICEMAIL = "call.voicemail"
     CALL_SUMMARIZED = "call.summarized"
     CALL_TRANSFERRED = "call.transferred"
+    CALL_INITIATED = "call.initiated"
+    CALL_RINGING = "call.ringing"
+    CALL_NO_ANSWER = "call.no_answer"
+    CALL_MACHINE_DETECTED = "call.machine_detected"
+    CALL_TRANSCRIBED = "call.transcribed"
     SHORT_CODE_ACTION_REQUIRED = "short_code.action_required"
     SHORT_CODE_REJECTED = "short_code.rejected"
     SHORT_CODE_FILED = "short_code.filed"
@@ -6147,8 +6152,8 @@ class AgentOnboardingStep(BaseModel):
 
 
 class EmbedComponent(str, Enum):
-    """A component an embed session may show. ``call-button`` is shown
-    disabled until calling from an embed is available."""
+    """A component an embed session may show. ``call-button`` is a phone
+    that calls the contact from the browser."""
 
     CONVERSATION = "conversation"
     INBOX = "inbox"
