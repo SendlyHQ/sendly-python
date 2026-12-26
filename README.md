@@ -1244,6 +1244,7 @@ brand → campaign → assign a number.
 brand = client.ten_dlc.create_brand(
     legal_name='Acme Holdings LLC',
     ein='12-3456789',
+    vertical='TECHNOLOGY',
     website='https://acme.example',
     email='ops@acme.example',
 ).data
